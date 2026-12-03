@@ -102,7 +102,6 @@ type TurnContext = {
   cwd: string;
   state: string;
   cancelRequested?: boolean;
-  startRequest?: Promise<JsonObject>;
   startMessages?: JsonObject[];
 };
 type StartTurnOptions = {
@@ -924,6 +923,7 @@ export class CodexAppServer extends EventEmitter {
     if (resolvedThreadId && this.getActiveTurn(resolvedThreadId)) throw new Error('another_turn_is_active');
     if (edit && (!resolvedThreadId || edit.confirm !== true || !edit.token)) throw new Error('message_edit_invalid');
     let editReverted = false;
+    let pendingStopError: Error | undefined;
     let subscribedThreadId = '';
     const isNewThread = !resolvedThreadId;
     const requestedPermissionMode = permissionMode === undefined
@@ -1018,20 +1018,22 @@ export class CodexAppServer extends EventEmitter {
       // Resume may replay events from the previous turn. Only collect events
       // once we dispatch this start; its response is authoritative for turn ID.
       turnContext.startMessages = [];
-      turnContext.startRequest = this.rpcRaw('turn/start', {
+      const startResult = await this.rpcRaw('turn/start', {
         threadId: resolvedThreadId,
         input,
         cwd: turnCwd,
         ...(permissions ? permissions.turn : {}),
       });
-      const startResult = await turnContext.startRequest;
-      delete turnContext.startRequest;
       const turnId = String(startResult?.turn?.id || startResult?.turnId || '').trim();
       if (!turnId) throw new Error('codex_did_not_return_turn_id');
       turnContext.turnId = turnId;
       if (this.activeTurns.get(key) !== turnContext || turnContext.cancelRequested) {
-        await this.interruptOwnedTurn(turnContext).catch(() => undefined);
-        throw new Error('turn_cancelled');
+        try { await this.interruptOwnedTurn(turnContext); }
+        catch (error) {
+          pendingStopError = error instanceof Error ? error : new Error(String(error));
+          turnContext.cancelRequested = false;
+        }
+        if (!pendingStopError || this.activeTurns.get(key) !== turnContext) throw new Error('turn_cancelled');
       }
       turnContext.state = 'running';
       if (appliedPermissionMode) {
@@ -1044,7 +1046,6 @@ export class CodexAppServer extends EventEmitter {
         if (message.id != null) this.handleServerRequest(message);
         else this.handleNotification(message.method, message.params);
       }
-      return { threadId: resolvedThreadId };
     } catch (error) {
       // A failed or cancelled start must not leave native approval RPCs waiting.
       for (const message of turnContext.startMessages || []) {
@@ -1060,6 +1061,10 @@ export class CodexAppServer extends EventEmitter {
       if (editReverted) throw new Error('message_edit_reverted_send_failed');
       throw error;
     }
+    // If a queued stop failed, report it after publishing the accepted turn.
+    // Keep ownership so the browser can recover its state and stop it again.
+    if (pendingStopError) throw pendingStopError;
+    return { threadId: resolvedThreadId };
   }
 
   private releaseThread(threadId: unknown): Promise<void> {
@@ -1203,12 +1208,6 @@ export class CodexAppServer extends EventEmitter {
     if ((expected && turn.threadId && expected !== turn.threadId)
       || (expectedTurnId != null && expectedTurnId !== turn.turnId)) {
       throw new Error('turn_stop_mismatch');
-    }
-    // Once turn/start is on the wire, wait for its authoritative ID. Keep the
-    // accepted turn tracked if the interrupt fails so the user can try again.
-    if (turn.startRequest) {
-      await turn.startRequest;
-      if (this.getActiveTurn(turn.threadId) !== turn) return { stopped: false };
     }
     turn.cancelRequested = true;
     if (!turn.threadId || !turn.turnId || turn.state !== 'running') {

@@ -158,10 +158,9 @@ test('stop during turn/start waits for the accepted ID and preserves ownership o
   };
   const starting = start('a');
   await new Promise(resolve => setImmediate(resolve));
-  const stopping = codex.stopTurn('a');
+  assert.deepEqual(await codex.stopTurn('a'), { stopped: true, pending: true });
   acknowledge({ turn: { id: 'accepted' } });
-  assert.deepEqual(await starting, { threadId: 'a' });
-  await assert.rejects(stopping, /RPC timeout/);
+  await assert.rejects(starting, /RPC timeout/);
   assert.deepEqual(interrupts, [{ threadId: 'a', turnId: 'accepted' }]);
   assert.equal(codex.getActiveTurn('a')?.state, 'running');
   assert.equal(codex.getActiveTurn('a')?.cancelRequested, false);
