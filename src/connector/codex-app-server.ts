@@ -54,6 +54,7 @@ import {
 import { loadSessionModelSettings, saveSessionModelSettings } from './session-model-settings.js';
 
 const RPC_TIMEOUT_MS = 20_000;
+const INTERRUPT_REGISTRATION_TIMEOUT_MS = 10_000;
 const SUMMARY_LIMIT = 4_000;
 const DEFAULT_HISTORY_PAGE_SIZE = 6;
 const MAX_HISTORY_PAGE_SIZE = 10;
@@ -101,6 +102,7 @@ type TurnContext = {
   cwd: string;
   state: string;
   cancelRequested?: boolean;
+  startRequest?: Promise<JsonObject>;
   startMessages?: JsonObject[];
 };
 type StartTurnOptions = {
@@ -1016,17 +1018,19 @@ export class CodexAppServer extends EventEmitter {
       // Resume may replay events from the previous turn. Only collect events
       // once we dispatch this start; its response is authoritative for turn ID.
       turnContext.startMessages = [];
-      const startResult = await this.rpcRaw('turn/start', {
+      turnContext.startRequest = this.rpcRaw('turn/start', {
         threadId: resolvedThreadId,
         input,
         cwd: turnCwd,
         ...(permissions ? permissions.turn : {}),
       });
+      const startResult = await turnContext.startRequest;
+      delete turnContext.startRequest;
       const turnId = String(startResult?.turn?.id || startResult?.turnId || '').trim();
       if (!turnId) throw new Error('codex_did_not_return_turn_id');
       turnContext.turnId = turnId;
       if (this.activeTurns.get(key) !== turnContext || turnContext.cancelRequested) {
-        await this.rpcRaw('turn/interrupt', { threadId: resolvedThreadId, turnId }).catch(() => undefined);
+        await this.interruptOwnedTurn(turnContext).catch(() => undefined);
         throw new Error('turn_cancelled');
       }
       turnContext.state = 'running';
@@ -1200,31 +1204,45 @@ export class CodexAppServer extends EventEmitter {
       || (expectedTurnId != null && expectedTurnId !== turn.turnId)) {
       throw new Error('turn_stop_mismatch');
     }
+    // Once turn/start is on the wire, wait for its authoritative ID. Keep the
+    // accepted turn tracked if the interrupt fails so the user can try again.
+    if (turn.startRequest) {
+      await turn.startRequest;
+      if (this.getActiveTurn(turn.threadId) !== turn) return { stopped: false };
+    }
     turn.cancelRequested = true;
     if (!turn.threadId || !turn.turnId || turn.state !== 'running') {
       return { stopped: true, pending: true };
     }
     turn.state = 'cancelling';
-    const { threadId, turnId } = turn;
-    const interrupt = () => this.rpcRaw('turn/interrupt', { threadId, turnId });
     try {
-      try {
-        await interrupt();
-      } catch (error) {
-        // A start response can arrive before Core registers the interruptible
-        // turn. Only this explicit no-op response permits a retry.
-        if ((error as Error).message !== 'no active turn to interrupt') throw error;
-        await new Promise(resolve => setTimeout(resolve, 400));
-        if (this.getActiveTurn(threadId) !== turn || turn.turnId !== turnId) return { stopped: false };
-        await interrupt();
-      }
+      return { stopped: await this.interruptOwnedTurn(turn) };
     } catch (error) {
-      if (this.getActiveTurn(threadId) !== turn) return { stopped: false };
+      if (this.getActiveTurn(turn.threadId) !== turn) return { stopped: false };
       turn.cancelRequested = false;
       turn.state = 'running';
       throw error;
     }
-    return { stopped: true };
+  }
+
+  private async interruptOwnedTurn(turn: TurnContext) {
+    const { threadId, turnId } = turn;
+    const deadline = Date.now() + INTERRUPT_REGISTRATION_TIMEOUT_MS;
+    let delayMs = 200;
+    while (this.getActiveTurn(threadId) === turn && turn.turnId === turnId) {
+      try {
+        await this.rpcRaw('turn/interrupt', { threadId, turnId });
+        return true;
+      } catch (error) {
+        // Core can acknowledge a start before it can interrupt it. Retry only
+        // this explicit no-op; a timeout can mean the command already ran.
+        const remaining = deadline - Date.now();
+        if ((error as Error).message !== 'no active turn to interrupt' || remaining <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(delayMs, remaining)));
+        delayMs = Math.min(delayMs * 2, 1000);
+      }
+    }
+    return false;
   }
 
   async close() {

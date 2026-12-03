@@ -83,7 +83,7 @@ export function mapTurns(turns: unknown) {
       });
     }
     const status = String(turn.status?.type || turn.status || '');
-    if (/failed|aborted|error/i.test(status)) {
+    if (/failed|aborted|interrupted|error/i.test(status)) {
       const detailValue = turn.error?.message || turn.error || turn.message || turn.reason;
       const rawDetail = typeof detailValue === 'string' ? detailValue.trim() : '';
       const detail = rawDetail ? publicError(rawDetail).slice(0, 500) : '';
@@ -91,7 +91,7 @@ export function mapTurns(turns: unknown) {
         type: 'timelineNotice', text: '',
         notice: {
           kind: 'turnStatus',
-          status: /aborted/i.test(status) ? 'aborted' : /error/i.test(status) ? 'error' : 'failed',
+          status: /aborted|interrupted/i.test(status) ? 'aborted' : /error/i.test(status) ? 'error' : 'failed',
           ...(detail ? { detail } : {}),
         },
         completedAt: turn.completedAt || null,
