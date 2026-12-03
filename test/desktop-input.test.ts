@@ -128,6 +128,11 @@ test('native image inputs carry a localImage part for both running and idle deli
     await input.send({ ...message, imagePath: 'C:/uploads/validated.png' });
     assert.deepEqual(sent[0].params.input.at(-1), { type: 'localImage', path: 'C:/uploads/validated.png' });
     assert.deepEqual(sent[1].params.turnStart.request.input, sent[0].params.input);
+    await input.send({ ...message, imagePaths: ['C:/uploads/second.png', 'C:/uploads/first.png'] });
+    assert.deepEqual(sent[2].params.input.slice(1), [
+      { type: 'localImage', path: 'C:/uploads/second.png' }, { type: 'localImage', path: 'C:/uploads/first.png' },
+    ]);
+    assert.deepEqual(sent[3].params.turnStart.request.input, sent[2].params.input);
     input.close();
   });
 });

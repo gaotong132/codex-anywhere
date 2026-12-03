@@ -1268,7 +1268,7 @@ test('image previews open in the page instead of navigating to a data URL', () =
       id: 'image-message', kind: 'assistant' as const, text: '更新后的图片',
       attachment: { path: 'D:\\workspace\\diagram.png', name: 'diagram.png', source: 'local' as const },
     },
-    imageSource: 'data:image/webp;base64,UklGRg==',
+    imageSources: ['data:image/webp;base64,UklGRg=='],
     onDownloadFile: () => undefined,
     onReadVisualization: async () => '',
   }));

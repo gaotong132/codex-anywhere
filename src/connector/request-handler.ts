@@ -6,6 +6,7 @@ import type { DesktopMessageModels } from './desktop-message-models.js';
 import type { FileUploadManager } from './file-uploads.js';
 import type { BrowserSessionBroker } from '../browser-control/session-broker.js';
 import { SESSION_STATUS_MAX_AGE_MS, type SessionStatusSnapshot } from '../shared/session-status.js';
+import { MAX_MESSAGE_IMAGES } from '../shared/user-image.js';
 import {
   mergeDesktopSessionStatuses,
   type DesktopThreadStatus,
@@ -193,6 +194,7 @@ async function dispatchAction({
         ...(desktopState?.inputTransport ? { desktopInputTransport: desktopState.inputTransport } : {}) } : {}),
       activeTurn: codex.activeTurns.size > 0,
       capabilities: { sessionDelete: mode === 'headless', networkAccess, fullAccess: allowFullAccess,
+        ...(attachments.nativeInput ? { nativeImageInputs: true } : {}),
         ...(mode === 'desktop' && desktopState?.inputAvailable ? {
           desktopNativeState: Boolean(desktop?.controls) && (desktopState.controlsAvailable ?? true),
           desktopNativeImages: (desktopState.imagesAvailable ?? true) && Boolean(attachments.nativeInput),
@@ -415,6 +417,7 @@ async function dispatchAction({
     return startTurn({ codex, desktop, mode, payload: input, clientId, requestId, browser, attachments });
   }
   if (action === 'turn.steer') {
+    if (payload.image || payload.images !== undefined) throw new Error('desktop_image_unsupported');
     return {
       ...await sendWithBrowserContext(browser, String(payload.threadId || '').trim(), payload.text,
         (text) => codex.steerTurn({ ...payload, text, clientId, requestId })),
@@ -489,26 +492,42 @@ async function startTurn({
   if (owned && owned.threadId === threadId) {
     const expectedTurnId = owned.turnId;
     if (owned.state !== 'running' || !expectedTurnId) throw new Error('another_turn_is_active');
-    if (payload.image) throw new Error('desktop_image_unsupported');
+    if (payload.image || payload.images !== undefined) throw new Error('desktop_image_unsupported');
     return { ...await sendWithBrowserContext(browser, threadId, payload.text,
       (text) => codex.steerTurn({ threadId, text, expectedTurnId, clientId, requestId })), delivery: 'appServer' };
   }
+  const { image, images } = payload;
+  const references: unknown[] | null = images === undefined ? (image ? [image] : [])
+    : !image && Array.isArray(images) && images.length > 0 && images.length <= MAX_MESSAGE_IMAGES ? images
+      : null;
+  if (!references || !references.every((value): value is { path: string } => value != null
+    && typeof value === 'object' && 'path' in value && typeof value.path === 'string' && Boolean(value.path.trim()))) {
+    throw new Error('attachment_batch_invalid');
+  }
+  const imagePaths: string[] = [];
+  for (const reference of references) {
+    if (!attachments.nativeInput) throw new Error('desktop_image_unsupported');
+    imagePaths.push(await attachments.nativeInput({ path: reference.path }));
+  }
   if (!threadId || mode === 'headless') {
     return { ...await sendWithBrowserContext(browser, threadId, payload.text,
-      (text) => codex.startTurn({ ...payload, text, clientId, requestId })), delivery: 'appServer' };
+      (text) => codex.startTurn({
+        ...(payload.threadId === undefined ? {} : { threadId }),
+        ...(payload.cwd === undefined ? {} : { cwd: payload.cwd }),
+        ...(payload.permissionMode === undefined ? {} : { permissionMode: payload.permissionMode }),
+        text, clientId, requestId, ...(imagePaths.length ? { imagePaths } : {}),
+      })), delivery: 'appServer' };
   }
   // Existing Desktop tasks must keep their original writer. Starting or
   // resuming them through the bridge's app-server creates a second writer and
   // makes later Desktop delivery fail with "already has an active writer".
   if (!desktop) throw new Error('desktop_app_unavailable');
-  const imagePath = payload.image && attachments.nativeInput ? await attachments.nativeInput(payload.image) : undefined;
-  if (payload.image && !imagePath) throw new Error('desktop_image_unsupported');
   await codex.prepareDesktopTurn?.();
   return sendWithBrowserContext(browser, threadId, payload.text, (text) => desktop.sendMessage({
     threadId,
     text,
     requestId,
-    ...(imagePath ? { imagePath } : {}),
+    ...(imagePaths.length ? images === undefined ? { imagePath: imagePaths[0] } : { imagePaths } : {}),
   }));
 }
 

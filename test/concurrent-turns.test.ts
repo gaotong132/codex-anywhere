@@ -49,6 +49,17 @@ test('different existing and new sessions start concurrently; a duplicate sessio
   assert.equal(codex.getActiveTurn(), null, 'an unspecified target must be ambiguous');
 });
 
+test('app-server starts one turn with an ordered native image input for each validated path', async () => {
+  const { codex, calls } = fixture();
+  await codex.startTurn({ cwd: process.cwd(), text: 'Compare', imagePaths: ['first.png', 'second.png'] });
+  const starts = calls.filter(call => call.method === 'turn/start');
+  assert.equal(starts.length, 1);
+  assert.deepEqual(starts[0].params.input, [
+    { type: 'text', text: 'Compare' },
+    { type: 'localImage', path: 'first.png' }, { type: 'localImage', path: 'second.png' },
+  ]);
+});
+
 test('interleaved native events and answers retain each thread, turn and browser destination', async () => {
   const { codex, start, notification, events, calls } = fixture();
   await Promise.all([start('a'), start('b')]);

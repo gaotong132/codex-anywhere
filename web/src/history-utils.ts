@@ -1,4 +1,3 @@
-import { t } from './i18n';
 import { matchCompactionSnapshots } from './compaction-timeline';
 import {
   parseAssistantMessage,
@@ -7,6 +6,7 @@ import {
   stripImageAttachments,
 } from '../../src/shared/message-content';
 import type { MessageContext } from '../../src/shared/message-content';
+import { imageAttachmentFields, userImageAttachments } from '../../src/shared/user-image';
 import {
   normalizeContextCompaction,
   type ContextCompaction,
@@ -41,6 +41,7 @@ type TurnItem = {
   output?: string;
   contexts?: MessageContext[];
   attachment?: ImageAttachment;
+  attachments?: ImageAttachment[];
   fileChanges?: TurnFileProgress;
   compaction?: ContextCompaction;
   notice?: TimelineNotice;
@@ -72,6 +73,7 @@ export type TimelineItem = {
   historySource?: 'appServer' | 'rollout';
   transient?: boolean;
   attachment?: ImageAttachment;
+  attachments?: ImageAttachment[];
   visualization?: VisualizationArtifact;
   compaction?: ContextCompaction;
   notice?: TimelineNotice;
@@ -82,6 +84,10 @@ export type TimelineItem = {
   progressParts?: { text: string; completedAt?: number | string | null }[];
 };
 export type KnownAttachment = ImageAttachment & { savedAt: number };
+
+export function timelineImageAttachments(item: Pick<TimelineItem, 'attachment' | 'attachments'>): ImageAttachment[] {
+  return item.attachments?.length ? item.attachments : item.attachment ? [item.attachment] : [];
+}
 
 export function acknowledgeOptimisticUser(items: TimelineItem[], id: string, sentAt: number) {
   // History may arrive before the send response and adopt the optimistic ID.
@@ -152,12 +158,12 @@ export function historyItems(turns: Turn[], source?: string) {
       const userItem = /user/i.test(type);
       const localMarkdownImage = userItem ? undefined : extractLocalMarkdownImage(rawText || '');
       const visualization = userItem ? undefined : extractVisualizationArtifact(rawText || '');
-      const attachment = item.attachment
-        || (userItem
-          ? extractImageAttachment(rawText || '')
-          : localMarkdownImage);
+      const structuredImages = timelineImageAttachments(item);
+      const attachments = structuredImages.length ? structuredImages
+        : userItem ? userImageAttachments(rawText) : localMarkdownImage ? [localMarkdownImage] : [];
+      const hasImages = attachments.length > 0;
       let presentationText = rawText || '';
-      if (localMarkdownImage && attachment === localMarkdownImage) {
+      if (localMarkdownImage && attachments[0] === localMarkdownImage) {
         presentationText = stripLocalMarkdownImage(presentationText);
       }
       if (visualization) presentationText = stripVisualizationMarker(presentationText);
@@ -178,13 +184,13 @@ export function historyItems(turns: Turn[], source?: string) {
       const displayText = questions ? questions.map((question) => question.title).join('\n\n') : text || '';
       if (questions) kind = 'assistant';
       else if (compaction || notice) kind = 'system';
-      else if (/user/i.test(type) && (text || attachment)) kind = 'user';
-      else if (/agent|assistant|message/i.test(type) && (text || attachment || visualization)) {
+      else if (userItem && (text || hasImages)) kind = 'user';
+      else if (/agent|assistant|message/i.test(type) && (text || hasImages || visualization)) {
         kind = !item.phase || item.phase === 'final_answer' ? 'assistant' : 'progress';
       }
-      if (!kind || (!displayText && !attachment && !visualization && !compaction && !notice)) continue;
+      if (!kind || (!displayText && !hasImages && !visualization && !compaction && !notice)) continue;
       const previous = items.at(-1);
-      if (kind === 'progress' && !visualization && !attachment
+      if (kind === 'progress' && !visualization && !hasImages
         && previous?.kind === 'progress' && !previous.attachment && !previous.visualization && previous.historyTurnId === historyTurnId) {
         previous.progressParts ||= [{ text: previous.text, completedAt: previous.completedAt }];
         previous.progressParts.push({ text: displayText, completedAt: messageTime(item, turn, kind) });
@@ -202,7 +208,7 @@ export function historyItems(turns: Turn[], source?: string) {
         text: displayText,
         historyTurnId,
         ...(historySource ? { historySource } : {}),
-        attachment,
+        ...imageAttachmentFields(attachments),
         ...(visualization ? { visualization } : {}),
         ...(compaction ? { compaction } : {}),
         ...(notice ? { notice } : {}),
@@ -255,21 +261,6 @@ function stripVisualizationMarker(text: string) {
     .trim();
 }
 
-function extractImageAttachment(text: string): ImageAttachment | undefined {
-  const decoded = String(text || '')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&amp;/gi, '&');
-  const image = /<image\b[^>]*\bpath=(?:"([^"]+)"|'([^']+)')[^>]*>/i.exec(decoded);
-  const path = (image?.[1] || image?.[2] || '').trim();
-  if (!path) return undefined;
-  const metadataName = /(?:^|\r?\n)##\s+([^:\r\n]+):\s+[A-Za-z]:[\\/]/m.exec(decoded)?.[1]?.trim();
-  const fallbackName = path.split(/[\\/]/).at(-1) || t('图片', 'Image');
-  return { path, name: metadataName || fallbackName };
-}
-
 export function historyFingerprint(turns: Turn[], progress?: unknown) {
   return JSON.stringify({
     turns: turns.map((turn) => ({
@@ -287,6 +278,7 @@ export function historyFingerprint(turns: Turn[], progress?: unknown) {
         output: item.output,
         contexts: item.contexts,
         attachment: item.attachment,
+        attachments: item.attachments,
         fileChanges: item.fileChanges,
         compaction: item.compaction,
         notice: item.notice,
@@ -319,8 +311,8 @@ export function mergeHistorySnapshot(
     .filter((item) => item.historyTurnId && item.fileChanges)
     .map((item) => [`${item.historyTurnId}\0${messageIdentity(item)}`, item.fileChanges!]));
   const transientAttachments = new Map(current
-    .filter((item) => item.transient && item.attachment)
-    .map((item) => [messageContentIdentity(item), item.attachment]));
+    .filter((item) => item.transient && (item.attachment || item.attachments?.length))
+    .map((item) => [messageContentIdentity(item), timelineImageAttachments(item)]));
   const crossSourceMatches = matchCrossSourceMessages(current, latest);
   const optimisticUserMatches = matchOptimisticUsers(current, latest, crossSourceMatches);
   const matchedOptimisticUserIds = new Set([...optimisticUserMatches.values()].map(item => item.id));
@@ -358,14 +350,14 @@ export function mergeHistorySnapshot(
       while (occupiedIds.has(id)) id = `${base}~${suffix++}`;
       occupiedIds.add(id);
     }
+    const fromUser = optimisticUserMatches.get(index) || persisted;
+    const retainedImages = item.kind === 'user'
+      ? timelineImageAttachments(fromUser || {})
+      : transientAttachments.get(messageContentIdentity(item)) || [];
     const hydrated = {
       ...item,
       id,
-      ...(item.attachment ? {} : {
-        attachment: item.kind === 'user'
-          ? optimisticUserMatches.get(index)?.attachment || persisted?.attachment
-          : transientAttachments.get(messageContentIdentity(item)),
-      }),
+      ...(timelineImageAttachments(item).length ? {} : imageAttachmentFields(retainedImages)),
       ...(item.fileChanges || !retainedFileChanges ? {} : { fileChanges: retainedFileChanges }),
     };
     if (hydrated.kind !== 'progress' || !hydrated.historyTurnId || hydrated.attachment || hydrated.visualization) return hydrated;
@@ -507,7 +499,6 @@ export function mergeHistorySnapshot(
   }
   return result;
 }
-
 function timelineTime(item: TimelineItem) {
   const value = item.completedAt;
   if (value == null) return null;
@@ -625,11 +616,12 @@ function matchOptimisticUsers(current: TimelineItem[], latest: TimelineItem[], c
   )));
   for (const optimistic of optimisticUsers) {
     const identity = messageContentIdentity(optimistic);
+    const paths = imagePathsIdentity(optimistic);
     for (let index = latest.length - 1; index >= 0; index -= 1) {
       if (claimedLatestIndexes.has(index) || latest[index]?.kind !== 'user') continue;
       if (messageContentIdentity(latest[index]) !== identity) continue;
-      if (optimistic.attachment && latest[index].attachment
-        && optimistic.attachment.path !== latest[index].attachment!.path) continue;
+      const historyPaths = imagePathsIdentity(latest[index]);
+      if (historyPaths && paths !== historyPaths) continue;
       claimedLatestIndexes.add(index);
       matches.set(index, optimistic);
       break;
@@ -638,8 +630,13 @@ function matchOptimisticUsers(current: TimelineItem[], latest: TimelineItem[], c
   return matches;
 }
 
+function imagePathsIdentity(item: TimelineItem) {
+  const images = timelineImageAttachments(item);
+  return images.length ? JSON.stringify(images.map(({ path }) => path.replace(/\\/g, '/'))) : '';
+}
+
 function messageIdentity(item: TimelineItem) {
-  return `${messageContentIdentity(item)}\0${item.attachment?.path || ''}\0${item.visualization?.path || ''}`;
+  return `${messageContentIdentity(item)}\0${imagePathsIdentity(item)}\0${item.visualization?.path || ''}`;
 }
 
 function persistedSnapshotIdentity(item: TimelineItem) {
@@ -695,6 +692,14 @@ export function resolveTimelineAttachment(
       : undefined);
 }
 
+export function resolveTimelineAttachments(
+  item: TimelineItem, threadId: string | null, knownAttachments: Record<string, KnownAttachment>, environmentId: string,
+) {
+  if (item.attachments?.length) return item.attachments;
+  const attachment = resolveTimelineAttachment(item, threadId, knownAttachments, environmentId);
+  return attachment ? [attachment] : [];
+}
+
 export function loadKnownAttachments(): Record<string, KnownAttachment> {
   try {
     const legacy = JSON.parse(localStorage.getItem('bridge.knownAttachments') || '{}') as Record<string, KnownAttachment>;
@@ -714,8 +719,4 @@ export function loadKnownAttachments(): Record<string, KnownAttachment> {
   } catch {
     return {};
   }
-}
-
-export function storeKnownAttachments(value: Record<string, KnownAttachment>) {
-  localStorage.setItem(ATTACHMENT_STORAGE_KEY, JSON.stringify(value));
 }

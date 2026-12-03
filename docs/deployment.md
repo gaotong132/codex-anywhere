@@ -290,6 +290,7 @@ this best-effort indicator from appearing; token usage alone is never treated as
 When testing message delivery, let history synchronization and the send response arrive in either order:
 one submission should remain one bubble across later polls and reconnects. A late receipt must preserve
 the persisted message timestamp; deliberately repeated inputs and different image attachments remain distinct.
+Select two screenshots at once in a new task, send them, and refresh. Both previews should appear in order in one message and open individually. In an existing task, paste two more screenshots, remove one before sending, and confirm that only the remaining image is delivered.
 Desktop's automatically supplied in-app browser context is hidden from user message bubbles, including
 its `external_browser_tabs` wrapper. Text following a recognized context block remains visible;
 quoted examples, assistant text and incomplete or unknown context formats are preserved.

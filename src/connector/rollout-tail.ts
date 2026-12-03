@@ -1,6 +1,6 @@
 import { open } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { userImageAttachment } from '../shared/user-image.js';
+import { imageAttachmentFields, userImageAttachments, type UserImageAttachment } from '../shared/user-image.js';
 import type { FileHandle } from 'node:fs/promises';
 import {
   normalizeToolPurpose, parseAssistantMessage, parseInjectedUserMessage, parseUserMessage,
@@ -67,6 +67,7 @@ type RolloutItem = {
   input?: string;
   output?: string;
   attachment?: GeneratedImageAttachment | { path: string; name: string };
+  attachments?: UserImageAttachment[];
   fileChanges?: TurnFileProgress;
   compaction?: ContextCompaction;
   notice?: TimelineNotice;
@@ -1206,14 +1207,16 @@ function mapRolloutRowsWithState(
         ...finalFileChanges(payload.phase, progress), ...turn, ...timing,
       });
     } else if (row?.type === 'event_msg' && payloadType === 'user_message') {
+      const text = payload.message || payload.text;
       pushText(items, {
-        type: 'userMessage', ...parseUserMessage(payload.message || payload.text), ...turn, ...timing,
+        type: 'userMessage', ...parseUserMessage(text),
+        ...imageAttachmentFields(userImageAttachments(text, payload.local_images)), ...turn, ...timing,
       });
     } else if (row?.type === 'response_item' && payloadType === 'message') {
       if (payload.role === 'user') {
         pushText(items, {
           type: 'userMessage', ...parseUserMessage(extractContent(payload.content)), ...turn, ...timing,
-          attachment: userImageAttachment(payload.content),
+          ...imageAttachmentFields(userImageAttachments(payload.content)),
         });
       } else if (payload.role === 'assistant') {
         const content = parseAssistantMessage(extractContent(payload.content));
@@ -1326,13 +1329,14 @@ function pushText(items: RolloutItem[], item: RolloutItem) {
   // Byte windows and pagination bound the read; diagnostic summaries are
   // separately capped before reaching this function.
   const text = fullText(item.text);
-  if (!text && !item.attachment && !item.compaction && !item.notice && !item.questions) return;
+  if (!text && !item.attachment && !item.attachments && !item.compaction && !item.notice && !item.questions) return;
   const previous = items.at(-1);
   if (previous?.type === item.type
     && previous.turnId === item.turnId
     && previous.phase === item.phase
     && previous.text === text
     && previous.attachment?.path === item.attachment?.path
+    && JSON.stringify(previous.attachments?.map(image => image.path)) === JSON.stringify(item.attachments?.map(image => image.path))
     && JSON.stringify(previous.compaction) === JSON.stringify(item.compaction)
     && JSON.stringify(previous.notice) === JSON.stringify(item.notice)
     && JSON.stringify(previous.questions) === JSON.stringify(item.questions)

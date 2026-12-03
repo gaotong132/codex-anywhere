@@ -2,7 +2,7 @@ import {
   lazy, memo, Suspense, useEffect, useMemo, useRef, type RefObject, type UIEventHandler,
 } from 'react';
 import {
-  resolveTimelineAttachment,
+  resolveTimelineAttachments,
   type KnownAttachment,
   type TimelineItem,
 } from './history-utils';
@@ -88,10 +88,10 @@ export const ConversationTimeline = memo(function ConversationTimeline({
       ? (item.questionReplies || []).map((reply) => [reply.questionItemId, reply.answer] as const) : []
   )), ...Object.entries(resolvedQuestionAnswers || {})]), [timeline, resolvedQuestionAnswers]);
   const resolvedItems = useMemo(() => timeline.map((item) => {
-    const attachment = resolveTimelineAttachment(item, threadId, knownAttachments, environmentId);
+    const attachments = resolveTimelineAttachments(item, threadId, knownAttachments, environmentId);
     return {
-      attachment,
-      item: attachment && !item.attachment ? { ...item, attachment } : item,
+      attachments,
+      item: attachments.length && !item.attachment && !item.attachments ? { ...item, attachment: attachments[0] } : item,
     };
   }), [environmentId, knownAttachments, threadId, timeline]);
   const awaitingVisibleHistory = Boolean(
@@ -158,7 +158,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
           </div>
         )}
         <Suspense fallback={<div className="conversation-render-placeholder" aria-hidden="true" />}>
-          {resolvedItems.map(({ item, attachment }) => item.questions ? (
+          {resolvedItems.map(({ item, attachments }) => item.questions ? (
             <AsyncQuestionCard
               key={`${environmentId}:${threadId}:${item.questions.map((question) => question.id).join(':')}`}
               timelineId={item.id} questions={item.questions} answers={questionAnswers}
@@ -172,7 +172,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
               active={executionActive && (item.kind === 'progress'
                 ? progressAnimationReady && item.id === liveProgressItemId
                 : Boolean(item.transient))}
-              imageSource={attachment ? attachmentUrls[attachment.path] : undefined}
+              imageSources={attachments.map(({ path }) => attachmentUrls[path])}
               onRetryImage={onRetryImages}
               onDownloadFile={onDownloadFile}
               onReadTextFile={onReadTextFile}

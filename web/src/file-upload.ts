@@ -1,11 +1,12 @@
 import { MAX_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES, type UploadedFile } from '../../src/shared/file-upload';
-import { fileToBase64, prepareImageFile } from './image-utils';
+import { fileToBase64, isUploadImage, prepareImageFile, type UploadedImage } from './image-utils';
 import type { PendingAttachment } from './app-types';
+import type { BridgeRequestOptions } from './bridge-request-manager';
 import type { ImageUploadState } from './image-upload-progress';
 import { t } from './i18n';
 
 export async function prepareAttachment(file: File): Promise<PendingAttachment> {
-  if (['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+  if (isUploadImage(file)) {
     const image = await prepareImageFile(file);
     return { kind: 'image', file: image.file, transferPreview: image.preview, previewUrl: URL.createObjectURL(image.file) };
   }
@@ -13,7 +14,39 @@ export async function prepareAttachment(file: File): Promise<PendingAttachment> 
   return { kind: 'file', file, previewUrl: '' };
 }
 
-type Request = <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
+type Request = <T>(action: string, payload: Record<string, unknown>, options?: BridgeRequestOptions) => Promise<T>;
+
+export async function uploadImages(
+  attachments: PendingAttachment[], request: Request, onProgress: (state: ImageUploadState) => void, isCurrent: () => boolean,
+) {
+  const check = () => { if (!isCurrent()) throw new Error('file_upload_cancelled'); };
+  const uploaded: Array<{ image: UploadedImage; previewUrl: string }> = [];
+  const total = attachments.length;
+  for (const [offset, attachment] of attachments.entries()) {
+    check();
+    const imageNumber = offset + 1;
+    onProgress({ phase: 'preparing', percent: 0, imageNumber, total });
+    const { file, transferPreview } = attachment;
+    const data = await fileToBase64(file);
+    const previewData = transferPreview ? await fileToBase64(transferPreview) : '';
+    check();
+    const image = await request<UploadedImage>('attachment.upload', {
+      name: file.name, mimeType: file.type, size: file.size, data,
+      ...(transferPreview ? { preview: { mimeType: transferPreview.type, size: transferPreview.size, data: previewData } } : {}),
+    }, { onUploadProgress: ({ sentBytes, totalBytes }) => {
+      if (!isCurrent()) return;
+      const percent = Math.min(100, Math.floor(sentBytes / totalBytes * 100));
+      onProgress({ phase: sentBytes === totalBytes ? 'confirming' : 'sending', percent, imageNumber, total });
+    } });
+    check();
+    if (!image?.path || !image.name || image.size !== file.size || image.mimeType !== file.type) {
+      throw new Error('file_upload_protocol_error');
+    }
+    const previewUrl = `data:${transferPreview?.type || image.mimeType};base64,${previewData || data}`;
+    uploaded.push({ image, previewUrl });
+  }
+  return uploaded;
+}
 export async function uploadFile(
   file: File, request: Request, onProgress: (state: ImageUploadState) => void, isCurrent: () => boolean,
 ): Promise<UploadedFile> {

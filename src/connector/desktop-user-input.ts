@@ -4,7 +4,8 @@ import { DesktopState } from './desktop-state.js';
 import { DesktopInputPipe } from './desktop-input-pipe.js';
 import { NativeRequestError } from './desktop-native-pipe.js';
 
-export type UserInput = { threadId: string; text: string; requestId: unknown; model?: string; thinking?: string; imagePath?: string };
+export type UserInput = { threadId: string; text: string; requestId: unknown; model?: string; thinking?: string;
+  imagePath?: string; imagePaths?: readonly string[] };
 
 export class DesktopUserInput {
   readonly pipe: DesktopInputPipe;
@@ -23,7 +24,7 @@ export class DesktopUserInput {
   }
 
   send(input: UserInput): Promise<void> {
-    const snapshot = { ...input };
+    const snapshot = { ...input, imagePaths: input.imagePaths?.slice() };
     const previous = this.queues.get(input.threadId) ?? Promise.resolve();
     const sending = previous.catch(() => {}).then(() => this.deliver(snapshot));
     this.queues.set(input.threadId, sending);
@@ -67,7 +68,8 @@ export class DesktopUserInput {
     }
   }
 
-  private async deliver({ threadId, text, requestId, model, thinking, imagePath }: UserInput) {
+  private async deliver({ threadId, text, requestId, model, thinking, imagePath,
+    imagePaths = imagePath ? [imagePath] : [] }: UserInput) {
     let owner: Awaited<ReturnType<DesktopUserInput['owner']>>;
     try { owner = await this.owner(threadId); }
     catch (error) {
@@ -84,8 +86,8 @@ export class DesktopUserInput {
       } catch { throw new Error('desktop_input_settings_failed'); }
     }
     const id = createHash('sha256').update(JSON.stringify([threadId, String(requestId || randomUUID())])).digest('hex');
-    const input: Record<string, any>[] = [{ type: 'text', text, text_elements: [] }];
-    if (imagePath) input.push({ type: 'localImage', path: imagePath });
+    const input = [{ type: 'text', text, text_elements: [] },
+      ...imagePaths.map(path => ({ type: 'localImage', path }))];
     const restoreMessage = { id, text, createdAt: Date.now(), context: {
       prompt: text, addedFiles: [], fileAttachments: [], imageAttachments: [], ideContext: null,
     } };

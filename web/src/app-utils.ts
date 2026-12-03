@@ -95,6 +95,9 @@ export function friendlyError(error: unknown) {
   if (message === 'permission_mode_managed_on_computer' || message === 'desktop_permission_mode_managed_on_computer') return t('该会话的权限由 Codex 电脑端管理，请在电脑上修改。', 'This task’s permissions are managed by Codex Desktop. Change them on the computer.');
   if (message === 'desktop_required_for_large_session') return t('这是一个超大会话，需要桌面 Codex 打开后才能安全发送到原会话。', 'This large session requires Codex Desktop to be open before a message can be delivered safely.');
   if (message === 'attachment_type_not_allowed') return t('只支持 JPG、PNG 和 WebP 图片。', 'Only JPG, PNG, and WebP images are supported.');
+  if (message === 'attachment_batch_files') return t('可一起发送多张 JPG、PNG 或 WebP 图片，其他文件请单独发送。', 'Send JPG, PNG, or WebP images together. Send other files separately.');
+  if (message === 'attachment_batch_limit') return t('每条消息最多添加 8 张图片。', 'Add up to 8 images per message.');
+  if (message === 'attachment_batch_invalid') return t('图片附件无效，请重新选择。', 'The image attachments are invalid. Select them again.');
   if (message === 'file_upload_too_large') return t('单个文件不能超过 100 MB。', 'Each file must be 100 MB or smaller.');
   if (message === 'file_upload_unsupported') return t('当前执行端尚不支持文件上传，请更新连接器。', 'Update this environment’s connector to enable file uploads.');
   if (message === 'file_upload_limit') return t('正在上传的文件过多，请稍后重试。', 'Too many uploads are in progress. Try again shortly.');
