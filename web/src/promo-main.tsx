@@ -142,7 +142,7 @@ function ConversationPreview({ dimmed = false }: { dimmed?: boolean }) {
             <MessageBubble
               key={item.id}
               item={item}
-              imageSource={item.attachment ? previewImage : undefined}
+              imageSources={item.attachment ? [previewImage] : undefined}
               onDownloadFile={() => undefined}
               onReadTurnDiff={async (turnId) => ({
                 threadId: 'promo-thread', turnId, size: new Blob([previewDiff]).size,

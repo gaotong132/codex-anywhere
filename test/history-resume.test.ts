@@ -136,7 +136,7 @@ test('commentary images survive text coalescing and render their preview', () =>
   assert.equal(items.length, 3);
   assert.equal(items[1].attachment?.path, 'D:\\preview.png');
   const html = renderToStaticMarkup(createElement(MessageBubble, {
-    item: items[1], imageSource: 'data:image/png;base64,aA==', onDownloadFile: () => {},
+    item: items[1], imageSources: ['data:image/png;base64,aA=='], onDownloadFile: () => {},
   }));
   assert.match(html, /<img /);
   const refreshed = partial(items, [{ ...items[2], id: 'new-progress' }]);

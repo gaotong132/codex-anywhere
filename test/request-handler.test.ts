@@ -153,6 +153,28 @@ test('native images are validated before delivery and never resolve arbitrary br
   assert.equal(sent.imagePath, 'validated.png');
 });
 
+test('a screenshot batch validates every upload before starting one turn on the selected writer', async () => {
+  for (const [mode, threadId] of [['headless', 'ecs-thread'], ['desktop', ''], ['desktop', 'desktop-thread']]) {
+    const calls: unknown[] = [];
+    const deliver = async message => { calls.push(message); return { threadId: message.threadId }; };
+    const handle = createRequestHandler(createDependencies({ mode, codex: { startTurn: deliver }, desktop: { sendMessage: deliver },
+      attachments: { nativeInput: async ({ path }) => {
+        if (!path.startsWith('upload-')) throw Error('attachment_path_not_allowed');
+        return `validated/${path}`;
+      } } }));
+    assert.equal((await handle(request('connector.status'))).data.capabilities.nativeImageInputs, true);
+    const start = (extra: Record<string, unknown>) => handle(request('turn.start', { threadId, text: 'compare', ...extra }));
+    assert.equal((await start({ images: [{ path: 'upload-first' }, { path: 'other-file' }] })).error, 'attachment_path_not_allowed');
+    assert.equal((await start({ images: [] })).error, 'attachment_batch_invalid');
+    assert.equal((await start({ images: Array.from({ length: 9 }, () => ({ path: 'upload-extra' })) })).error, 'attachment_batch_invalid');
+    assert.equal((await start({ image: { path: 'upload-first' }, images: [{ path: 'upload-second' }] })).error, 'attachment_batch_invalid');
+    assert.deepEqual(calls, []);
+    assert.equal((await start({ images: [{ path: 'upload-second' }, { path: 'upload-first' }], imagePaths: ['arbitrary'] })).ok, true);
+    assert.equal(calls.length, 1);
+    assert.deepEqual((calls[0] as { imagePaths: string[] }).imagePaths, ['validated/upload-second', 'validated/upload-first']);
+  }
+});
+
 test('desktop archive requires confirmation, protects owned turns, and advertises only supported nodes', async () => {
   const calls: string[] = [];
   const deps = createDependencies({ desktop: { archiveThread: async ({ threadId }) => {

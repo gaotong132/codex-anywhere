@@ -10,11 +10,11 @@ import {
   useState,
 } from 'react';
 import { SessionStatusOverlay, type SessionStatusSnapshot } from '../../src/shared/session-status';
+import { imageAttachmentFields } from '../../src/shared/user-image';
 import {
   attachLatestAssistantFileChanges,
   appendStreamedMessageText,
   appendUniqueTimelineError,
-  attachmentRegistryKey,
   parseAssistantMessage,
   historyFingerprint,
   historyItems,
@@ -24,22 +24,16 @@ import {
   mergeHistorySnapshot,
   acknowledgeOptimisticUser,
   prependHistoryPage,
-  resolveTimelineAttachment,
-  storeKnownAttachments,
+  resolveTimelineAttachments,
   type ImageAttachment,
   type KnownAttachment,
   type TimelineItem,
   type TimelineKind,
 } from './history-utils';
-import {
-  buildImageMessage,
-  fileToBase64,
-  formatBytes,
-  getClipboardImage,
-  type UploadedImage,
-} from './image-utils';
-import { buildFileMessage, uploadFile } from './file-upload';
-import { useAttachmentDraft } from './attachment-draft';
+import { buildImageMessage, getClipboardImages } from './image-utils';
+import { buildFileMessage, uploadFile, uploadImages } from './file-upload';
+import { copyAttachments, useAttachmentDraft } from './attachment-draft';
+import { AttachmentDraftPreview } from './attachment-draft-preview';
 import { useFileTransfer } from './file-transfer';
 import { useFilePreviews } from './file-preview-client';
 import { restoreOwnedTurn } from './owned-turn';
@@ -103,7 +97,7 @@ import {
 } from './bridge-request-manager';
 import { BrowserSecureChannel } from './secure-channel-client';
 import { sendWebSocketFrame } from './websocket-send';
-import { ImageUploadProgress, type ImageUploadState } from './image-upload-progress';
+import type { ImageUploadState } from './image-upload-progress';
 import {
   DEFAULT_ENVIRONMENT_ID,
   environmentDisplayName,
@@ -260,8 +254,10 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const [initialHistoryLoaded, setInitialHistoryLoaded] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [prompt, setPrompt] = useState('');
-  const { attachment: pendingAttachment, setAttachment: setPendingAttachment, choose: prepareMessageAttachment, invalidate: invalidateMessageAttachment } = useAttachmentDraft();
-  const [knownAttachments, setKnownAttachments] = useState<Record<string, KnownAttachment>>(loadKnownAttachments);
+  const { attachments: pendingAttachments, setAttachments: setPendingAttachments, choose: prepareMessageAttachment,
+    remove: removeMessageAttachment, restore: restoreMessageAttachments, preparing: preparingMessageAttachments,
+    invalidate: invalidateMessageAttachment } = useAttachmentDraft();
+  const [knownAttachments] = useState<Record<string, KnownAttachment>>(loadKnownAttachments);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<ImageUploadState | null>(null);
   const [messageDelivery, setMessageDelivery] = useState<MessageDelivery | null>(null);
@@ -306,11 +302,12 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const deletedSessionsRef = useRef(new Map<string, Set<string>>());
   const [newSessionPrompt, setNewSessionPrompt] = useState('');
   const [newSessionPermissionMode, setNewSessionPermissionMode] = useState<PermissionMode>('ask');
-  const { attachment: newSessionAttachment, setAttachment: setNewSessionAttachment, choose: prepareNewSessionAttachment } = useAttachmentDraft();
+  const { attachments: newSessionAttachments, setAttachments: setNewSessionAttachments, choose: prepareNewSessionAttachment,
+    remove: removeNewSessionAttachment, preparing: preparingNewSessionAttachments } = useAttachmentDraft();
   const closeNewSessionDialog = useCallback(() => {
     setNewSessionDialogOpen(false);
-    setNewSessionAttachment(null);
-  }, [setNewSessionAttachment]);
+    setNewSessionAttachments([]);
+  }, [setNewSessionAttachments]);
   const [newSessionError, setNewSessionError] = useState('');
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [resumeEpoch, setResumeEpoch] = useState(0);
@@ -437,9 +434,9 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     text: string,
     scroll = true,
     transient = false,
-    attachment?: ImageAttachment,
+    attachments: ImageAttachment[] = [],
   ) => {
-    const item = { id: makeId(), kind, text, transient, attachment };
+    const item = { id: makeId(), kind, text, transient, ...imageAttachmentFields(attachments) };
     if (scroll) {
       viewport.following = true;
       viewport.forceBottom = true;
@@ -469,23 +466,6 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     if (isConnectionInterruption(error)) return;
     addTimeline('error', friendlyError(error));
   }, [addTimeline]);
-
-  const rememberAttachment = useCallback((targetThreadId: string, text: string, attachment: ImageAttachment) => {
-    if (!targetThreadId || !text.trim()) return;
-    setKnownAttachments((current) => {
-      const next = {
-        ...current,
-        [attachmentRegistryKey(targetThreadId, text, environmentIdRef.current)]: {
-          ...attachment, savedAt: Date.now(),
-        },
-      };
-      const limited = Object.fromEntries(Object.entries(next)
-        .sort((left, right) => left[1].savedAt - right[1].savedAt)
-        .slice(-40));
-      try { storeKnownAttachments(limited); } catch { /* keep in memory */ }
-      return limited;
-    });
-  }, []);
 
   const appendStream = useCallback((kind: TimelineKind, text: string, sourceItemId = '') => {
     if (!text) return;
@@ -579,8 +559,9 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const timelineAttachments = useMemo(() => {
     const attachments = new Map<string, ImageAttachment>();
     for (const item of timeline) {
-      const attachment = resolveTimelineAttachment(item, threadId, knownAttachments, environmentId);
-      if (attachment) attachments.set(attachment.path, attachment);
+      for (const attachment of resolveTimelineAttachments(item, threadId, knownAttachments, environmentId)) {
+        attachments.set(attachment.path, attachment);
+      }
     }
     return [...attachments.values()];
   }, [environmentId, knownAttachments, threadId, timeline]);
@@ -1528,7 +1509,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     runningRef.current = false;
     ownedTurnThreadIdRef.current = null;
     setOnline(false);
-    setPendingAttachment(null);
+    setPendingAttachments([]);
     setEnvironmentId(nextEnvironmentId);
     environmentIdRef.current = nextEnvironmentId;
     storeSelectedEnvironmentId(nextEnvironmentId);
@@ -1560,7 +1541,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     } else {
       setStatusText(environmentOfflineLabel(nextEnvironmentId, environmentLabelsRef.current));
     }
-  }, [beginSecureChannel, cancelFileDownload, closeNewSessionDialog, rejectPendingRequests, resetExecution, selectSession, setPendingAttachment]);
+  }, [beginSecureChannel, cancelFileDownload, closeNewSessionDialog, rejectPendingRequests, resetExecution, selectSession, setPendingAttachments]);
 
   useEffect(() => {
     if (authenticated && hasEnvironmentInventory && environmentIds.length && !environmentIds.includes(environmentId)) {
@@ -1575,7 +1556,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     const savedMode = normalizePermissionMode(loadEnvironmentValue(SESSION_PERMISSION_MODE_KEY, environmentIdRef.current));
     setNewSessionPermissionMode(savedMode === 'full' && !connectorStatus?.capabilities.fullAccess ? 'ask' : savedMode);
     setNewSessionPrompt('');
-    setNewSessionAttachment(null);
+    setNewSessionAttachments([]);
     setNewSessionError('');
     setSearchOpen(false);
     setSessionSearch('');
@@ -1601,7 +1582,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     setSessions((current) => current.filter((session) => session.id !== target.id));
     updateSessionAttention((current) => { const next = { ...current }; delete next[target.id]; return next; });
     if (threadIdRef.current === target.id) {
-      setPrompt(''); setPendingAttachment(null); setRenameDialogOpen(false);
+      setPrompt(''); setPendingAttachments([]); setRenameDialogOpen(false);
       selectSession(null);
     }
   }, [archiveTarget, request, selectSession, updateSessionAttention]);
@@ -1663,7 +1644,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     });
     if (threadIdRef.current === id) {
       setPrompt('');
-      setPendingAttachment(null);
+      setPendingAttachments([]);
       setRenameDialogOpen(false);
       selectSession(null);
     }
@@ -1725,21 +1706,21 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     )) loadOlder();
   }, [historyLoading, initialHistoryLoaded, loadOlder, nextCursor]);
 
-  const chooseAttachment = useCallback((file?: File) => {
+  const chooseAttachment = useCallback((files: File[]) => {
     const selectionVersion = selectedRequestRef.current;
-    return prepareMessageAttachment(file, reportTimelineError,
+    return prepareMessageAttachment(files, reportTimelineError,
       () => selectionVersion === selectedRequestRef.current);
   }, [prepareMessageAttachment, reportTimelineError]);
 
-  const chooseNewSessionAttachment = useCallback(async (file?: File) => {
+  const chooseNewSessionAttachment = useCallback(async (files: File[]) => {
     setNewSessionError('');
     const environment = environmentIdRef.current;
-    await prepareNewSessionAttachment(file, error => setNewSessionError(friendlyError(error)),
+    await prepareNewSessionAttachment(files, error => setNewSessionError(friendlyError(error)),
       () => environment === environmentIdRef.current);
   }, [prepareNewSessionAttachment]);
 
   const submitNewSession = useCallback(() => {
-    if (!online || uploading) return;
+    if (!online || uploading || preparingNewSessionAttachments) return;
     if (newSessionPermissionMode === 'full' && !connectorStatus?.capabilities.fullAccess) {
       setNewSessionError(t('此执行节点未开放完全访问权限，请选择其他权限。', 'Full access is disabled on this connector. Choose another permission mode.'));
       return;
@@ -1750,32 +1731,29 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       setNewSessionError(t('请选择或填写项目目录。', 'Choose or enter a project directory.'));
       return;
     }
-    if (!text && !newSessionAttachment) {
+    if (!text && !newSessionAttachments.length) {
       setNewSessionError(t('请输入第一条消息或添加附件。', 'Enter the first message or add an attachment.'));
       return;
     }
-    const transferredAttachment = newSessionAttachment ? {
-      kind: newSessionAttachment.kind,
-      file: newSessionAttachment.file,
-      transferPreview: newSessionAttachment.transferPreview,
-      previewUrl: newSessionAttachment.kind === 'image' ? URL.createObjectURL(newSessionAttachment.file) : '',
-    } : null;
+    const transferredAttachments = copyAttachments(newSessionAttachments);
     storeEnvironmentValue(SESSION_PERMISSION_MODE_KEY, environmentIdRef.current, newSessionPermissionMode);
     selectSession(null);
     setCreatingNewSession(true);
     setPrompt(text);
-    setPendingAttachment(transferredAttachment);
+    setPendingAttachments(transferredAttachments);
     setNewSessionPrompt('');
     setNewSessionError('');
     closeNewSessionDialog();
     newSessionAutoSendRef.current = true;
-  }, [closeNewSessionDialog, newSessionCwd, newSessionAttachment, newSessionPrompt, newSessionPermissionMode, online, uploading, connectorStatus?.capabilities.fullAccess, selectSession, setNewSessionAttachment, setPendingAttachment]);
+  }, [closeNewSessionDialog, newSessionCwd, newSessionAttachments, newSessionPrompt, newSessionPermissionMode, online,
+    uploading, preparingNewSessionAttachments, connectorStatus?.capabilities.fullAccess, selectSession, setPendingAttachments]);
 
   const sendTurn = useCallback(async (questionReplies?: QuestionReply[]) => {
     // A question response is independent of the message/attachment draft.
     if (questionReplies && (!threadId || threadId !== threadIdRef.current)) return;
     const text = questionReplies ? buildQuestionReply(questionReplies) : prompt.trim();
-    const attachment = questionReplies ? null : pendingAttachment;
+    const attachments = questionReplies ? [] : pendingAttachments;
+    const attachment = attachments[0];
     const targetThreadId = threadIdRef.current;
     const sendKey = JSON.stringify([environmentIdRef.current, targetThreadId || NEW_TURN_KEY]);
     const steering = canSteerOwnedTurn(
@@ -1787,6 +1765,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     if (
       (!text && !attachment)
       || uploading
+      || (!questionReplies && preparingMessageAttachments)
       || sendingRef.current.has(sendKey)
       || (running && !steering)
       || (steering && Boolean(attachment))
@@ -1812,78 +1791,52 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     setMessageDelivery(delivery);
     let turnText = text;
     let visibleText = questionReplies ? questionReplyText(questionReplies) : text;
-    let timelineAttachment: ImageAttachment | undefined;
-    let nativeImage: { path: string } | undefined;
-    let uploadedPreviewUrl = '';
+    let uploadedImages: Awaited<ReturnType<typeof uploadImages>> = [];
+    let imageInputs: { image?: { path: string }; images?: { path: string }[] } = {};
     let optimisticItemId = '';
     let composerCleared = false;
+    let needsUploadCleanup = Boolean(attachment);
+    const isCurrent = () => isCurrentSessionRequest(
+      targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
+    );
     if (attachment) {
       setUploading(true);
       setUploadProgress({ phase: 'preparing', percent: 0 });
     }
     try {
       if (attachment?.kind === 'file') {
-        const uploaded = await uploadFile(attachment.file, request, setUploadProgress, () => isCurrentSessionRequest(
-          targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
-        ));
+        const uploaded = await uploadFile(attachment.file, request, setUploadProgress, isCurrent);
         const message = buildFileMessage(text, uploaded);
         turnText = message.turnText;
         visibleText = message.visibleText;
       } else if (attachment) {
-        const encoded = await fileToBase64(attachment.file);
-        const previewEncoded = attachment.transferPreview ? await fileToBase64(attachment.transferPreview) : '';
-        if (!isCurrentSessionRequest(
-          targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
-        )) {
-          setUploading(false);
-          return;
+        uploadedImages = await uploadImages(attachments, request, setUploadProgress, isCurrent);
+        const images = uploadedImages.map(({ image }) => image);
+        const paths = images.map(({ path }) => ({ path }));
+        const capabilities = connectorStatus?.capabilities;
+        if (capabilities?.nativeImageInputs
+          && (!isExistingSession || connectorStatus?.mode === 'headless' || capabilities.desktopNativeImages)) {
+          imageInputs = { images: paths };
+        } else if (paths.length === 1 && isExistingSession && capabilities?.desktopNativeImages) {
+          imageInputs = { image: paths[0] };
         }
-        setUploadProgress({ phase: 'sending', percent: 0 });
-        const uploaded = await request<UploadedImage>('attachment.upload', {
-          name: attachment.file.name,
-          mimeType: attachment.file.type,
-          size: attachment.file.size,
-          data: encoded,
-          preview: attachment.transferPreview ? {
-            mimeType: attachment.transferPreview.type,
-            size: attachment.transferPreview.size,
-            data: previewEncoded,
-          } : undefined,
-        }, { onUploadProgress: ({ sentBytes, totalBytes }) => {
-          if (!isCurrentSessionRequest(targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current)) return;
-          const percent = Math.min(100, Math.floor(sentBytes / totalBytes * 100));
-          setUploadProgress({ phase: sentBytes === totalBytes ? 'confirming' : 'sending', percent });
-        } });
-        const imageMessage = buildImageMessage(text, uploaded);
+        const imageMessage = buildImageMessage(text, images, Boolean(imageInputs.image || imageInputs.images));
         turnText = imageMessage.turnText;
         visibleText = imageMessage.visibleText;
-        if (isExistingSession && !steering && connectorStatus?.capabilities.desktopNativeImages) {
-          nativeImage = { path: uploaded.path };
-          turnText = text || t('请查看这张图片。', 'Please inspect this image.');
-          visibleText = turnText;
-        }
-        timelineAttachment = { path: uploaded.path, name: uploaded.name };
-        uploadedPreviewUrl = attachment.transferPreview
-          ? `data:${attachment.transferPreview.type};base64,${previewEncoded}`
-          : `data:${uploaded.mimeType};base64,${encoded}`;
       }
-      if (!isCurrentSessionRequest(
-        targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
-      )) {
+      if (!isCurrent()) return;
+      for (const { image, previewUrl } of uploadedImages) rememberImage(image.path, previewUrl);
+      if (needsUploadCleanup) {
         setUploading(false);
-        return;
+        setUploadProgress(null);
+        needsUploadCleanup = false;
       }
-      if (attachment && timelineAttachment) {
-        if (targetThreadId) rememberAttachment(targetThreadId, visibleText, timelineAttachment);
-        rememberImage(timelineAttachment.path, uploadedPreviewUrl);
-      }
-      setUploading(false);
       if (!questionReplies) {
         setPrompt('');
-        setPendingAttachment(null);
+        setPendingAttachments([]);
         composerCleared = true;
       }
-      optimisticItemId = addTimeline('user', visibleText, true, true, timelineAttachment);
+      optimisticItemId = addTimeline('user', visibleText, true, true, uploadedImages.map(({ image: { path, name } }) => ({ path, name })));
       if (questionReplies) setTimeline((current) => current.map((item) => item.id === optimisticItemId
         ? { ...item, questionReplies } : item));
       streamItemRef.current = null;
@@ -1906,7 +1859,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       const action = steering ? 'turn.steer' : 'turn.start';
       const data = await request<TurnStartResult>(action, {
         text: turnText,
-        ...(nativeImage ? { image: nativeImage } : {}),
+        ...imageInputs,
         threadId: targetThreadId,
         ...(steering && activeTurnIdRef.current ? { expectedTurnId: activeTurnIdRef.current } : {}),
         ...(steering ? {} : {
@@ -1955,7 +1908,6 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
           ownedTurnThreadIdRef.current = data.delivery === 'desktop' ? null : data.threadId;
           updateExecution({ ownedTurnThreadId: ownedTurnThreadIdRef.current });
         }
-        if (timelineAttachment) rememberAttachment(data.threadId, visibleText, timelineAttachment);
       }
       if (data.delivery === 'desktop') {
         if (!selectionStillCurrent) {
@@ -1980,7 +1932,6 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       return true;
     } catch (error) {
       setMessageDelivery((current) => current?.id === delivery.id ? { ...current, status: 'unconfirmed' } : current);
-      setUploading(false);
       const selectionStillCurrent = isCurrentSessionRequest(
         targetThreadId, threadIdRef.current, selectionVersion, selectedRequestRef.current,
       );
@@ -1998,12 +1949,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       }
       if (composerCleared) {
         setPrompt((current) => current.trim() ? current : text);
-        if (attachment) setPendingAttachment((current) => current || {
-          kind: attachment.kind,
-          file: attachment.file,
-          transferPreview: attachment.transferPreview,
-          previewUrl: attachment.kind === 'image' ? URL.createObjectURL(attachment.file) : '',
-        });
+        if (attachment) restoreMessageAttachments(attachments);
       }
       if (error instanceof Error && error.message === 'turn_cancelled') {
         return;
@@ -2017,12 +1963,15 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       reportTimelineError(error);
     } finally {
       sendingRef.current.delete(sendKey);
-      if (attachment) setUploadProgress(null);
+      if (needsUploadCleanup) {
+        setUploading(false);
+        setUploadProgress(null);
+      }
     }
   }, [
-    addTimeline, connectorStatus, executionState, modelConfig, newSessionCwd, ownedTurnThreadId, pendingAttachment,
-    permissionConfig, prompt, threadId,
-    loadHistory, refreshSessions, rememberAttachment, rememberImage, reportTimelineError, request, resetExecution, running,
+    addTimeline, connectorStatus, executionState, newSessionCwd, ownedTurnThreadId, pendingAttachments,
+    permissionConfig, preparingMessageAttachments, prompt, setPendingAttachments, threadId,
+    loadHistory, refreshSessions, rememberImage, reportTimelineError, request, resetExecution, restoreMessageAttachments, running,
     updateExecution, updateSessionAttention, uploading,
   ]);
 
@@ -2069,7 +2018,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     if (!creatingNewSession || !newSessionAutoSendRef.current || running || uploading) return;
     newSessionAutoSendRef.current = false;
     void sendTurn();
-  }, [creatingNewSession, pendingAttachment, prompt, running, sendTurn, uploading]);
+  }, [creatingNewSession, prompt, running, sendTurn, uploading]);
 
   const stopTurn = useCallback(async () => {
     executionVersionRef.current += 1;
@@ -2359,10 +2308,10 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
                   rows={4}
                   value={newSessionPrompt}
                   onPaste={(event) => {
-                    const file = getClipboardImage(event.clipboardData);
-                    if (!file) return;
+                    const files = getClipboardImages(event.clipboardData);
+                    if (!files.length) return;
                     event.preventDefault();
-                    void chooseNewSessionAttachment(file);
+                    void chooseNewSessionAttachment(files);
                   }}
                   onChange={(event) => {
                     setNewSessionPrompt(event.target.value);
@@ -2388,21 +2337,18 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
                   onChange={async (mode) => { setNewSessionPermissionMode(mode); setNewSessionError(''); }}
                 />
               </div>
-              {newSessionAttachment && (
-                <div className="new-session-image-preview">
-                  <>{newSessionAttachment.kind === 'image' ? <img src={newSessionAttachment.previewUrl} alt="" /> : <span className="attachment-file-icon" aria-hidden="true">▤</span>}</>
-                  <span title={newSessionAttachment.file.name}>{newSessionAttachment.file.name}</span>
-                  <button type="button" onClick={() => setNewSessionAttachment(null)} aria-label={t('移除附件', 'Remove attachment')}>×</button>
-                </div>
-              )}
+              <AttachmentDraftPreview attachments={newSessionAttachments} remove={removeNewSessionAttachment}
+                progress={preparingNewSessionAttachments ? { phase: 'preparing', percent: 0 } : undefined} />
               <input
                 ref={newSessionAttachmentInputRef}
                 className="image-input"
                 type="file"
+                multiple
                 aria-label={t('选择附件', 'Choose attachment')}
                 onChange={(event) => {
-                  void chooseNewSessionAttachment(event.target.files?.[0]);
-                  event.target.value = '';
+                  const files = Array.from(event.currentTarget.files || []);
+                  event.currentTarget.value = '';
+                  void chooseNewSessionAttachment(files);
                 }}
               />
               <button className="new-session-attach" type="button" onClick={() => newSessionAttachmentInputRef.current?.click()}>
@@ -2415,7 +2361,8 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
               <button
                 className="primary-action"
                 type="button"
-                disabled={!online || uploading || !newSessionCwd.trim() || (!newSessionPrompt.trim() && !newSessionAttachment)}
+                disabled={!online || uploading || preparingNewSessionAttachments || !newSessionCwd.trim()
+                  || (!newSessionPrompt.trim() && !newSessionAttachments.length)}
                 onClick={submitNewSession}
               >
                 {t('创建并发送', 'Create and send')}
@@ -2616,31 +2563,19 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
         )}
 
         {(threadId || creatingNewSession) && <footer className="composer-wrap">
-          {pendingAttachment && (
-            <div className="image-preview">
-              {pendingAttachment.kind === 'image' ? <img src={pendingAttachment.previewUrl} alt={t('待发送图片预览', 'Image ready to send')} /> : <span className="attachment-file-icon" aria-hidden="true">▤</span>}
-              <div className="image-preview-details">
-                <strong>{pendingAttachment.file.name}</strong><small>{formatBytes(pendingAttachment.file.size)}</small>
-                {uploading && uploadProgress && <ImageUploadProgress state={uploadProgress} kind={pendingAttachment.kind} />}
-              </div>
-              <button
-                type="button"
-                onClick={() => setPendingAttachment(null)}
-                disabled={uploading || running}
-                aria-label={t('移除附件', 'Remove attachment')}
-              >×</button>
-            </div>
-          )}
+          <AttachmentDraftPreview attachments={pendingAttachments} remove={removeMessageAttachment} disabled={uploading || running}
+            progress={uploadProgress || (preparingMessageAttachments ? { phase: 'preparing', percent: 0 } : undefined)} />
           <div className="composer">
             <input
               ref={attachmentInputRef}
               className="image-input"
               type="file"
+              multiple
               aria-label={t('选择附件', 'Choose attachment')}
               onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                void chooseAttachment(file);
+                const files = Array.from(event.currentTarget.files || []);
+                event.currentTarget.value = '';
+                void chooseAttachment(files);
               }}
               disabled={!online || running || uploading}
             />
@@ -2657,10 +2592,10 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
               value={prompt}
               onPaste={(event) => {
                 if (!online || running || uploading) return;
-                const file = getClipboardImage(event.clipboardData);
-                if (!file) return;
+                const files = getClipboardImages(event.clipboardData);
+                if (!files.length) return;
                 event.preventDefault();
-                void chooseAttachment(file);
+                void chooseAttachment(files);
               }}
               onChange={(event) => setPrompt(event.target.value)}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -2681,8 +2616,10 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
                   disabled={
                     !online
                     || uploading
+                    || preparingMessageAttachments
                     || (running && !steeringAvailable)
-                    || (!prompt.trim() && !pendingAttachment)
+                    || (steeringAvailable && !!pendingAttachments.length)
+                    || (!prompt.trim() && !pendingAttachments.length)
                     || (!threadId && !newSessionCwd.trim())
                   }
                   onClick={() => void sendTurn()}

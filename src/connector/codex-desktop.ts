@@ -24,6 +24,7 @@ type DesktopMessage = {
   model?: unknown;
   thinking?: unknown;
   imagePath?: string;
+  imagePaths?: readonly string[];
 };
 export type DesktopThreadStatus = { id: string; status: string; project?: SessionProject };
 type ToolCall = { tool: string; arguments: JsonObject; callerThreadId: string; callId: string; metadataOnly?: boolean };
@@ -60,12 +61,13 @@ export class CodexDesktopClient {
     }, options.messageModelSettingsPath);
   }
 
-  async sendMessage({ threadId, text, requestId, model, thinking, imagePath }: DesktopMessage) {
+  async sendMessage({ threadId, text, requestId, model, thinking, imagePath, imagePaths }: DesktopMessage) {
     const targetThreadId = requireThreadId(threadId);
     const prompt = String(text || '').trim();
     if (!prompt) throw new Error('message_required');
     const preference = this.messageModels.snapshot(targetThreadId);
     const input = { threadId: targetThreadId, text: prompt, requestId, ...(imagePath ? { imagePath } : {}),
+      ...(imagePaths?.length ? { imagePaths: imagePaths.slice() } : {}),
       model: String(model || '').trim() || undefined, thinking: String(thinking || '').trim() || undefined };
     const previous = this.messageQueues.get(targetThreadId) ?? Promise.resolve();
     const sending = previous.catch(() => {}).then(() => this.deliverMessage(input, preference));
@@ -93,7 +95,7 @@ export class CodexDesktopClient {
       thinking: input.thinking || (!input.model ? preference?.thinking : undefined) };
     const client = await this.getClient();
     if (!supportsAppToolsInput(client)) throw new Error('desktop_input_unsupported');
-    if (input.imagePath) throw new Error('desktop_image_unsupported');
+    if (input.imagePath || input.imagePaths?.length) throw new Error('desktop_image_unsupported');
     const fields = client.toolDefinitions.get('send_message_to_thread')!.inputSchema.properties;
     if ((input.model && (!fields.model || !accepts(fields.model, input.model)))
       || (input.thinking && (!fields.thinking || !accepts(fields.thinking, input.thinking)))) throw new Error('desktop_input_settings_failed');

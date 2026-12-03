@@ -21,7 +21,7 @@ import { AgentInstructionsCard } from './agent-instructions-card';
 import { parseAgentInstructions } from '../../src/shared/agent-instructions';
 import { elapsedLabel } from './live-activity';
 import { t } from './i18n';
-import type { TimelineItem } from './history-utils';
+import { timelineImageAttachments, type TimelineItem } from './history-utils';
 import type { TextPreviewDocument, TurnDiffDocument } from './app-types';
 import type { ContextCompaction } from '../../src/shared/context-compaction';
 
@@ -33,7 +33,7 @@ export type MessageBubbleProps = {
   editDisabled?: boolean;
   item: TimelineItem;
   active?: boolean;
-  imageSource?: string;
+  imageSources?: Array<string | undefined>;
   onDownloadFile: (path: string) => void;
   onReadTextFile?: (path: string) => Promise<TextPreviewDocument>;
   onReadTurnDiff?: (turnId: string) => Promise<TurnDiffDocument>;
@@ -346,7 +346,7 @@ function TimelineNoticeMarker({ item }: { item: TimelineItem }) {
 function MessageBubbleComponent({
   item,
   active = false,
-  imageSource,
+  imageSources,
   onDownloadFile,
   onReadTextFile,
   onReadTurnDiff,
@@ -354,7 +354,7 @@ function MessageBubbleComponent({
   onReadPreviewImage,
   onRetryImage, onEditMessage, editDisabled,
 }: MessageBubbleProps) {
-  const [imageExpanded, setImageExpanded] = useState(false);
+  const [imageExpanded, setImageExpanded] = useState('');
   const [visualizationOpen, setVisualizationOpen] = useState(false);
   const [visualizationSource, setVisualizationSource] = useState('');
   const [visualizationStatus, setVisualizationStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
@@ -370,8 +370,10 @@ function MessageBubbleComponent({
   const copyable = item.kind === 'user' || item.kind === 'assistant';
   const finalReplyArriving = item.kind === 'assistant' && Boolean(item.transient && item.completedAt);
   const instructions = item.kind === 'user' ? parseAgentInstructions(item.text) : null;
+  const attachments = timelineImageAttachments(item);
+  const expandedIndex = attachments.findIndex(attachment => attachment.path === imageExpanded);
+  const expandedSource = imageSources?.[expandedIndex];
 
-  useEffect(() => { setImageExpanded(false); }, [item.attachment?.path]);
   useEffect(() => {
     visualizationRequestRef.current += 1;
     setVisualizationOpen(false);
@@ -394,7 +396,7 @@ function MessageBubbleComponent({
     if (!imageExpanded && !visualizationOpen && !filePreview && !turnDiffPreview) return undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setImageExpanded(false);
+        setImageExpanded('');
         if (visualizationOpen) closeVisualization();
         if (filePreview) closeFilePreview();
         if (turnDiffPreview) closeTurnDiff();
@@ -565,8 +567,10 @@ function MessageBubbleComponent({
           onReadTextFile={onReadTextFile}
           onDownloadFile={openLocalFile}
         />}
-        {item.attachment && (
-          <figure className="message-image">
+        {attachments.length > 0 && <div className={attachments.length > 1 ? 'message-image-grid' : undefined}>
+          {attachments.map((attachment, index) => {
+            const imageSource = imageSources?.[index];
+            return <figure className="message-image" key={attachment.path}>
             {imageSource === undefined && <div className="message-image-state">{t('正在加载图片…', 'Loading image…')}</div>}
             {imageSource === '' && <div className="message-image-state">
               <span>{t('图片暂时无法读取', 'Image temporarily unavailable')}</span>
@@ -576,23 +580,24 @@ function MessageBubbleComponent({
               <button
                 className="message-image-preview"
                 type="button"
-                onClick={() => setImageExpanded(true)}
-                aria-label={t('放大图片', 'Expand image')}
+                onClick={() => setImageExpanded(attachment.path)}
+                aria-label={t(`放大 ${attachment.name}`, `Expand ${attachment.name}`)}
               >
-                <img src={imageSource} alt={item.attachment.name} loading="lazy" />
+                <img src={imageSource} alt={attachment.name} loading="lazy" />
               </button>
             )}
             <figcaption>
-              <span>{item.attachment.name}</span>
-              {(item.attachment.source === 'generated' || item.attachment.source === 'local') && (
-                <button type="button" onClick={() => onDownloadFile(item.attachment!.path)}>
+              <span title={attachment.name}>{attachment.name}</span>
+              {(attachment.source === 'generated' || attachment.source === 'local') && (
+                <button type="button" onClick={() => onDownloadFile(attachment.path)}>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14" /></svg>
                   {t('下载原图', 'Download original')}
                 </button>
               )}
             </figcaption>
-          </figure>
-        )}
+            </figure>;
+          })}
+        </div>}
         {item.visualization && (
           <section className="visualization-card" aria-label={t('交互可视化', 'Interactive visualization')}>
             <div className="visualization-card-icon" aria-hidden="true">
@@ -612,23 +617,23 @@ function MessageBubbleComponent({
             </div>
           </section>
         )}
-        {imageExpanded && imageSource && item.attachment && (
+        {expandedSource && (
           <div
             className="image-lightbox"
             role="dialog"
             aria-modal="true"
             aria-label={t('图片预览', 'Image preview')}
-            onClick={() => setImageExpanded(false)}
+            onClick={() => setImageExpanded('')}
           >
             <button
               className="image-lightbox-close"
               type="button"
-              onClick={() => setImageExpanded(false)}
+              onClick={() => setImageExpanded('')}
               aria-label={t('关闭图片预览', 'Close image preview')}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </button>
-            <img src={imageSource} alt={item.attachment.name} onClick={(event) => event.stopPropagation()} />
+            <img src={expandedSource} alt={attachments[expandedIndex].name} onClick={(event) => event.stopPropagation()} />
           </div>
         )}
         {visualizationOpen && visualizationSource && item.visualization && (
@@ -797,6 +802,8 @@ export function messagePresentationEqual(left: TimelineItem, right: TimelineItem
     && left.transient === right.transient
     && left.completedAt === right.completedAt
     && equalOptionalRecord(left.attachment, right.attachment)
+    && (left.attachments?.length || 0) === (right.attachments?.length || 0)
+    && (left.attachments?.every((attachment, index) => equalOptionalRecord(attachment, right.attachments?.[index])) ?? true)
     && equalOptionalRecord(left.visualization, right.visualization)
     && equalOptionalRecord(left.fileChanges, right.fileChanges)
     && equalOptionalRecord(left.compaction, right.compaction)
@@ -808,7 +815,8 @@ function messageBubblePropsEqual(left: MessageBubbleProps, right: MessageBubbleP
   return left.onEditMessage === right.onEditMessage
     && left.editDisabled === right.editDisabled
     && left.active === right.active
-    && left.imageSource === right.imageSource
+    && (left.imageSources?.length || 0) === (right.imageSources?.length || 0)
+    && (left.imageSources?.every((source, index) => source === right.imageSources?.[index]) ?? true)
     && left.onDownloadFile === right.onDownloadFile
     && left.onReadTextFile === right.onReadTextFile
     && left.onReadTurnDiff === right.onReadTurnDiff

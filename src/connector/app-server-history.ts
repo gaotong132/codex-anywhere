@@ -5,7 +5,7 @@ import {
 import { publicError } from '../shared/protocol.js';
 import { asyncQuestionsFromItem } from '../shared/async-questions.js';
 import { extractGeneratedImageAttachment } from './generated-images.js';
-import { userImageAttachment } from '../shared/user-image.js';
+import { imageAttachmentFields, userImageAttachments } from '../shared/user-image.js';
 
 type JsonObject = Record<string, any>;
 
@@ -68,12 +68,12 @@ export function mapTurns(turns: unknown) {
           phase: item.phase || '',
           status: item.status || '',
           ...content,
-          ...(userMessage ? { attachment: userImageAttachment(item.content) } : {}),
+          ...(userMessage ? imageAttachmentFields(userImageAttachments(item.content || extractText(item))) : {}),
           ...(questions ? { questions } : {}),
           ...timing,
         };
       })
-      .filter((item: JsonObject) => item.text || item.attachment || item.questions);
+      .filter((item: JsonObject) => item.text || item.attachment || item.attachments || item.questions);
     const toolSummary = summarizeTurnTools(rawItems);
     if (toolSummary) {
       const finalIndex = items.findIndex((item: JsonObject) => item.phase === 'final_answer');

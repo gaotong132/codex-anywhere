@@ -110,6 +110,7 @@ type StartTurnOptions = {
   clientId?: string;
   requestId?: string;
   permissionMode?: unknown;
+  imagePaths?: readonly string[];
   edit?: { turnId: string; token: string; confirm: boolean };
 };
 
@@ -909,7 +910,7 @@ export class CodexAppServer extends EventEmitter {
     return models;
   }
 
-  async startTurn({ text, threadId, cwd, clientId, requestId, permissionMode, edit }: StartTurnOptions) {
+  async startTurn({ text, threadId, cwd, clientId, requestId, permissionMode, imagePaths = [], edit }: StartTurnOptions) {
     let resolvedThreadId = String(threadId || '').trim();
     // Desktop first turns share a temporary runtime which must fully release
     // its writer before another task can start. Headless tasks remain parallel.
@@ -983,7 +984,8 @@ export class CodexAppServer extends EventEmitter {
         this.activeTurns.set(key, turnContext);
       }
       turnContext.threadId = resolvedThreadId;
-      let input: JsonObject[] = [{ type: 'text', text: String(text || '') }];
+      let input: JsonObject[] = [{ type: 'text', text: String(text || '') },
+        ...imagePaths.map(path => ({ type: 'localImage', path }))];
       if (edit) {
         const plan = await this.prepareMessageEdit(resolvedThreadId, edit.turnId);
         if (plan.token !== edit.token) throw new Error('message_edit_changed');

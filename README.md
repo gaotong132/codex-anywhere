@@ -54,10 +54,10 @@ It does not provide multi-user hosting, a general remote shell or automatic sess
   `request_user_input_async`. Answered state syncs with Desktop and full exchanges remain expandable; answering preserves
   the chat draft, and preselected options are never submitted automatically.
 - **Handle task approvals** — approve once or reject connector-owned requests and supported Desktop command, file and permission requests from Web. Decisions are bound to the current request and owner; expired requests cannot approve later actions. Unsupported requests remain on Desktop.
-- **Upload files and paste screenshots** — use “+” in chat or a new task to attach one file per message.
+- **Upload files and paste screenshots** — select or paste up to eight PNG, JPEG or WebP images per message in chat or a new task. Review and remove individual images before sending. Sent images stay together in the conversation history.
   General files (including ZIP, PDF, Office documents and binaries) support up to 100 MB, chunked transfer with progress,
-  unchanged bytes on the selected execution node, and persistent message links. PNG, JPEG and WebP retain image processing,
-  previews and Ctrl+V / ⌘+V screenshot pasting. Existing Desktop sessions receive native image inputs. Uploading never executes a file; temporary attachments older than 24 hours
+  unchanged bytes on the selected execution node, and persistent message links. Send general files one at a time.
+  When the Desktop connection supports text-only delivery, Codex receives references to the uploaded screenshots. Uploading never executes a file; temporary attachments older than 24 hours
   may be cleaned up by later uploads.
 - **Preview images and local files** — enlarge sent or generated images and open linked Markdown, source, config,
   logs and SVG with syntax highlighting, Mermaid diagrams and isolated visualizations. HTML offers page/source views,

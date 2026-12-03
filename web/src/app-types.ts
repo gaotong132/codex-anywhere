@@ -50,7 +50,8 @@ export type ConnectorStatus = {
   codexOnline: boolean;
   activeTurn: boolean;
   capabilities: { networkAccess: boolean; fullAccess: boolean; fileUpload?: boolean; sessionArchive?: boolean; sessionDelete?: boolean;
-    sessionArchivePendingApproval?: boolean; sessionRestore?: boolean; desktopNativeImages?: boolean; desktopNativeState?: boolean };
+    sessionArchivePendingApproval?: boolean; sessionRestore?: boolean; desktopNativeImages?: boolean; desktopNativeState?: boolean;
+    nativeImageInputs?: boolean };
 };
 export type SessionPermissionConfig = {
   modeKnown?: boolean;
