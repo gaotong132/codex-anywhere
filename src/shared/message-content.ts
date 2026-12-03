@@ -3,6 +3,7 @@ import { stripBrowserContext } from './browser-context.js';
 import { stripDesktopBrowserContext } from './desktop-browser-context.js';
 import { parseAgentInstructions } from './agent-instructions.js';
 import { parseQuestionReplies, questionReplyText, type QuestionReply } from './async-questions.js';
+import { imageAttachmentFields, userImageAttachments, type UserImageAttachment } from './user-image.js';
 
 const USER_REQUEST_SECTION = /(?:^|\r?\n)##\s+My request:\s*(?:\r?\n|$)([\s\S]*)/i;
 const IMAGE_ATTACHMENT = /<image\b[^>]*?(?:\/\s*>|>\s*<\/image\s*>)/gi;
@@ -27,6 +28,8 @@ export type ParsedMessageContent = {
   text: string;
   contexts: MessageContext[];
   questionReplies?: QuestionReply[];
+  attachment?: UserImageAttachment;
+  attachments?: UserImageAttachment[];
 };
 
 const envelopeParser = new XMLParser({
@@ -52,7 +55,7 @@ export function parseInjectedUserMessage(value: unknown): ParsedMessageContent |
   const expectedContext = String(item.name || '') === 'send_message_to_thread'
     ? 'delegation' : String(item.name || '') === 'automation_update' ? 'automation' : '';
   if (!expectedContext || typeof item.output !== 'string') return null;
-  const content = parseUserMessage(item.output);
+  const content = parseMessageContent(item.output, 'user', true);
   return content.text && content.contexts.some((context) => context.kind === expectedContext)
     ? content : null;
 }
@@ -79,7 +82,7 @@ export function normalizeToolPurpose(value: unknown, limit = 160) {
   return firstLine.length <= limit ? firstLine : `${firstLine.slice(0, limit - 1).trimEnd()}…`;
 }
 
-function parseMessageContent(value: unknown, role: 'user' | 'assistant'): ParsedMessageContent {
+function parseMessageContent(value: unknown, role: 'user' | 'assistant', preserveImageReferences = false): ParsedMessageContent {
   let text = String(value || '').trim();
   const contexts: MessageContext[] = [];
 
@@ -126,6 +129,7 @@ function parseMessageContent(value: unknown, role: 'user' | 'assistant'): Parsed
   }
   const questionReplies = role === 'user' ? parseQuestionReplies(text) : undefined;
   if (questionReplies) return { text: questionReplyText(questionReplies), contexts, questionReplies };
+  const images = preserveImageReferences ? imageAttachmentFields(userImageAttachments(text)) : {};
   const request = USER_REQUEST_SECTION.exec(text);
   if (request) text = request[1];
   else if (
@@ -136,7 +140,7 @@ function parseMessageContent(value: unknown, role: 'user' | 'assistant'): Parsed
   }
 
   const content = stripAttachedHeartbeats(stripImageAttachments(text).trim(), contexts);
-  return { ...content, text: normalizeBareLinks(content.text) };
+  return { ...content, text: normalizeBareLinks(content.text), ...images };
 }
 
 // Desktop records its selected Page as a standalone user-role context message.
