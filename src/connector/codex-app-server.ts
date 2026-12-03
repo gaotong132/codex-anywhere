@@ -54,6 +54,7 @@ import {
 import { loadSessionModelSettings, saveSessionModelSettings } from './session-model-settings.js';
 
 const RPC_TIMEOUT_MS = 20_000;
+const INTERRUPT_REGISTRATION_TIMEOUT_MS = 10_000;
 const SUMMARY_LIMIT = 4_000;
 const DEFAULT_HISTORY_PAGE_SIZE = 6;
 const MAX_HISTORY_PAGE_SIZE = 10;
@@ -922,6 +923,7 @@ export class CodexAppServer extends EventEmitter {
     if (resolvedThreadId && this.getActiveTurn(resolvedThreadId)) throw new Error('another_turn_is_active');
     if (edit && (!resolvedThreadId || edit.confirm !== true || !edit.token)) throw new Error('message_edit_invalid');
     let editReverted = false;
+    let pendingStopError: Error | undefined;
     let subscribedThreadId = '';
     const isNewThread = !resolvedThreadId;
     const requestedPermissionMode = permissionMode === undefined
@@ -1026,8 +1028,12 @@ export class CodexAppServer extends EventEmitter {
       if (!turnId) throw new Error('codex_did_not_return_turn_id');
       turnContext.turnId = turnId;
       if (this.activeTurns.get(key) !== turnContext || turnContext.cancelRequested) {
-        await this.rpcRaw('turn/interrupt', { threadId: resolvedThreadId, turnId }).catch(() => undefined);
-        throw new Error('turn_cancelled');
+        try { await this.interruptOwnedTurn(turnContext); }
+        catch (error) {
+          pendingStopError = error instanceof Error ? error : new Error(String(error));
+          turnContext.cancelRequested = false;
+        }
+        if (!pendingStopError || this.activeTurns.get(key) !== turnContext) throw new Error('turn_cancelled');
       }
       turnContext.state = 'running';
       if (appliedPermissionMode) {
@@ -1040,7 +1046,6 @@ export class CodexAppServer extends EventEmitter {
         if (message.id != null) this.handleServerRequest(message);
         else this.handleNotification(message.method, message.params);
       }
-      return { threadId: resolvedThreadId };
     } catch (error) {
       // A failed or cancelled start must not leave native approval RPCs waiting.
       for (const message of turnContext.startMessages || []) {
@@ -1056,6 +1061,10 @@ export class CodexAppServer extends EventEmitter {
       if (editReverted) throw new Error('message_edit_reverted_send_failed');
       throw error;
     }
+    // If a queued stop failed, report it after publishing the accepted turn.
+    // Keep ownership so the browser can recover its state and stop it again.
+    if (pendingStopError) throw pendingStopError;
+    return { threadId: resolvedThreadId };
   }
 
   private releaseThread(threadId: unknown): Promise<void> {
@@ -1205,26 +1214,34 @@ export class CodexAppServer extends EventEmitter {
       return { stopped: true, pending: true };
     }
     turn.state = 'cancelling';
-    const { threadId, turnId } = turn;
-    const interrupt = () => this.rpcRaw('turn/interrupt', { threadId, turnId });
     try {
-      try {
-        await interrupt();
-      } catch (error) {
-        // A start response can arrive before Core registers the interruptible
-        // turn. Only this explicit no-op response permits a retry.
-        if ((error as Error).message !== 'no active turn to interrupt') throw error;
-        await new Promise(resolve => setTimeout(resolve, 400));
-        if (this.getActiveTurn(threadId) !== turn || turn.turnId !== turnId) return { stopped: false };
-        await interrupt();
-      }
+      return { stopped: await this.interruptOwnedTurn(turn) };
     } catch (error) {
-      if (this.getActiveTurn(threadId) !== turn) return { stopped: false };
+      if (this.getActiveTurn(turn.threadId) !== turn) return { stopped: false };
       turn.cancelRequested = false;
       turn.state = 'running';
       throw error;
     }
-    return { stopped: true };
+  }
+
+  private async interruptOwnedTurn(turn: TurnContext) {
+    const { threadId, turnId } = turn;
+    const deadline = Date.now() + INTERRUPT_REGISTRATION_TIMEOUT_MS;
+    let delayMs = 200;
+    while (this.getActiveTurn(threadId) === turn && turn.turnId === turnId) {
+      try {
+        await this.rpcRaw('turn/interrupt', { threadId, turnId });
+        return true;
+      } catch (error) {
+        // Core can acknowledge a start before it can interrupt it. Retry only
+        // this explicit no-op; a timeout can mean the command already ran.
+        const remaining = deadline - Date.now();
+        if ((error as Error).message !== 'no active turn to interrupt' || remaining <= 0) throw error;
+        await new Promise(resolve => setTimeout(resolve, Math.min(delayMs, remaining)));
+        delayMs = Math.min(delayMs * 2, 1000);
+      }
+    }
+    return false;
   }
 
   async close() {

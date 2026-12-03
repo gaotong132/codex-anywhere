@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readRolloutTail, internals } from '../src/connector/rollout-tail.js';
+import { mapTurns } from '../src/connector/app-server-history.js';
 
 const row = (type: string, payload: object) => JSON.stringify({ type, payload }) + '\n';
 const message = (text: string) => row('response_item', { type: 'message', role: 'assistant',
@@ -15,6 +16,19 @@ async function fixture(t: test.TestContext) {
   t.after(async () => { internals.rolloutCache.delete(filePath); await rm(directory, { recursive: true, force: true }); });
   return filePath;
 }
+
+test('a user stop stays interrupted in live, paged and app-server history', async t => {
+  const filePath = await fixture(t);
+  await writeFile(filePath, row('event_msg', { type: 'task_started', turn_id: 't' })
+    + row('event_msg', { type: 'turn_aborted', turn_id: 't', reason: 'interrupted' }));
+  for (const paged of [false, true]) {
+    const page = await readRolloutTail({ filePath, threadId: 'fixture', paged });
+    assert.equal(page.turns[0].status, 'interrupted');
+    assert.ok(page.turns[0].items.some(item => item.notice?.kind === 'turnStatus' && item.notice.status === 'aborted'));
+  }
+  const [turn] = mapTurns([{ id: 't', status: 'interrupted', items: [] }]);
+  assert.deepEqual(turn.items[0].notice, { kind: 'turnStatus', status: 'aborted' });
+});
 
 test('history and live polling cross a multi-megabyte compaction followed only by tools', async (t) => {
   const filePath = await fixture(t);

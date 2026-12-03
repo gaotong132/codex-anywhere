@@ -39,7 +39,7 @@ const CONTEXT_USAGE_SCAN_CHUNK_BYTES = 256 * 1024;
 const ACTIVITY_SCAN_OVERLAP_BYTES = 1_024;
 const PLAN_SCAN_OVERLAP_BYTES = 64 * 1024;
 const MAX_CACHED_ROLLOUTS = 12;
-type RolloutStatus = 'unknown' | 'inProgress' | 'completed' | 'failed';
+type RolloutStatus = 'unknown' | 'inProgress' | 'completed' | 'interrupted' | 'failed';
 type RolloutActivity = { status: RolloutStatus; id: string; startedAt: number | null };
 type LiveActivityKind = 'starting' | 'planning' | 'command' | 'editing' | 'searching'
   | 'connectedTool' | 'generating' | 'waiting' | 'checking' | 'working';
@@ -193,7 +193,7 @@ const activityMarkers = [
   { needle: Buffer.from('"type":"task_started"'), status: 'inProgress' },
   { needle: Buffer.from('"type":"task_complete"'), status: 'completed' },
   { needle: Buffer.from('"type":"task_failed"'), status: 'failed' },
-  { needle: Buffer.from('"type":"turn_aborted"'), status: 'failed' },
+  { needle: Buffer.from('"type":"turn_aborted"'), status: 'interrupted' },
   { needle: Buffer.from('"type":"turn_error"'), status: 'failed' },
 ] as const satisfies ReadonlyArray<{ needle: Buffer; status: RolloutStatus }>;
 type CachedRollout = RolloutSnapshot & {
@@ -835,7 +835,8 @@ function inferRolloutActivity(rows: RolloutRow[]): RolloutActivity {
     const startedAt = epochMillis(payload.started_at || payload.startedAt || row.timestamp);
     if (type === 'task_complete') return { status: payload.error ? 'failed' : 'completed', id, startedAt };
     if (type === 'task_started') return { status: 'inProgress', id, startedAt };
-    if (/task_failed|turn_aborted|turn_error/.test(type)) return { status: 'failed', id, startedAt };
+    if (type === 'turn_aborted') return { status: 'interrupted', id, startedAt };
+    if (/task_failed|turn_error/.test(type)) return { status: 'failed', id, startedAt };
   }
   return { status: 'unknown', id: '', startedAt: null };
 }

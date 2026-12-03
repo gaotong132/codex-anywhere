@@ -123,7 +123,7 @@ test('an early no-op stop retries only the same turn and never a later run', asy
     codex.rpcRaw = async (method, params, timeout) => {
       if (method === 'turn/interrupt') {
         assert.deepEqual(params, { threadId: 'a', turnId });
-        if (++attempts === 1) throw new Error('no active turn to interrupt');
+        if (++attempts < 4) throw new Error('no active turn to interrupt');
       }
       return rpc(method, params, timeout);
     };
@@ -133,11 +133,51 @@ test('an early no-op stop retries only the same turn and never a later run', asy
       notification('a', 'turn/completed', { turn: { id: turnId, status: 'completed' } });
       await start('a');
     }
-    t.mock.timers.tick(400);
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(1000);
+    }
     assert.deepEqual(await stopping, { stopped: !completed });
-    assert.equal(attempts, completed ? 1 : 2);
+    assert.equal(attempts, completed ? 1 : 4);
     assert.equal(calls.filter(call => call.method === 'turn/interrupt').length, completed ? 0 : 1);
   }
+});
+
+test('stop during turn/start waits for the accepted ID and preserves ownership on an ambiguous failure', async () => {
+  const { codex, start } = fixture();
+  const rpc = codex.rpcRaw.bind(codex);
+  let acknowledge!: (value: any) => void;
+  const interrupts: unknown[] = [];
+  codex.rpcRaw = async (method, params) => {
+    if (method === 'turn/start') return new Promise(resolve => { acknowledge = resolve; });
+    if (method === 'turn/interrupt') {
+      interrupts.push(params);
+      throw new Error('Codex RPC timeout: turn/interrupt');
+    }
+    return rpc(method, params);
+  };
+  const starting = start('a');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await codex.stopTurn('a'), { stopped: true, pending: true });
+  acknowledge({ turn: { id: 'accepted' } });
+  await assert.rejects(starting, /RPC timeout/);
+  assert.deepEqual(interrupts, [{ threadId: 'a', turnId: 'accepted' }]);
+  assert.equal(codex.getActiveTurn('a')?.state, 'running');
+  assert.equal(codex.getActiveTurn('a')?.cancelRequested, false);
+});
+
+test('a permanently unregistered turn reports the error after a bounded wait', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { codex, start } = fixture();
+  await start('a');
+  let attempts = 0;
+  codex.rpcRaw = async () => { attempts++; throw new Error('no active turn to interrupt'); };
+  const stopped = assert.rejects(codex.stopTurn('a'), /no active turn to interrupt/);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  await stopped;
+  assert.equal(attempts, 2);
+  assert.equal(codex.getActiveTurn('a')?.state, 'running');
 });
 
 test('approvals and reconnect ownership stay scoped while both tasks await decisions', async () => {
