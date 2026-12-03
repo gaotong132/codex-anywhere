@@ -123,7 +123,7 @@ const APPROVAL_METHODS = new Set([
 ]);
 
 export class CodexAppServer extends EventEmitter {
-  bin: string;
+  readonly bin: string;
   runtimeCwd: string;
   allowedRoots: string[];
   networkAccess: boolean;
@@ -185,16 +185,16 @@ export class CodexAppServer extends EventEmitter {
   }
 
   async startProcess(): Promise<void> {
-    const firstBin = await resolveCodexExecutable(this.bin);
+    // Keep the configured command for the next launch. An MSIX path contains the Desktop version.
+    const options = { preferDesktopPackage: this.releaseRuntimeAfterTurn };
+    const firstBin = await resolveCodexExecutable(this.bin, options);
     try {
       await this.spawnAndInitialize(firstBin);
-      this.bin = firstBin;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-      const refreshedBin = await resolveCodexExecutable(this.bin);
+      const refreshedBin = await resolveCodexExecutable(this.bin, options);
       if (refreshedBin === firstBin) throw error;
       await this.spawnAndInitialize(refreshedBin);
-      this.bin = refreshedBin;
     }
   }
 

@@ -100,7 +100,7 @@ On the computer running Codex:
 This section connects to an already signed-in, running Codex Desktop under the same Windows user. CLI-only
 installation does not provide Desktop delivery. Keep that computer awake, signed in and online. Install Node.js
 22.12+ and Git, then verify `node --version`, `npm.cmd --version` and `git --version` in a new PowerShell window.
-The launcher can discover the Codex executable bundled with Desktop.
+In Desktop mode, each new app-server process uses the CLI bundled with the current user's registered Codex Desktop package when available. Older installations fall back to the managed CLI cache and then `PATH`. Set `CODEX_BIN` to a custom executable path outside that cache to pin it.
 
 ```powershell
 git clone https://github.com/gaotong132/codex-anywhere.git
