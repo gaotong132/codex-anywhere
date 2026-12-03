@@ -91,7 +91,7 @@ cd codex-anywhere
 本节默认接入 **已登录并运行的 Codex Desktop**，请使用同一个 Windows 用户安装连接器；仅安装 CLI
 不等于具备 Desktop 会话投递能力。电脑需要保持开机、用户登录及网络在线，睡眠后无法远程执行。
 先从 [Node.js 官网](https://nodejs.org/en/download)安装 22.12+，安装 Git，并在新开的 PowerShell 中确认
-`node --version`、`npm.cmd --version` 和 `git --version` 可用。Desktop 自带的 Codex 可执行文件可以由启动器发现。
+`node --version`、`npm.cmd --version` 和 `git --version` 可用。Desktop 模式每次启动 app-server 时，优先使用当前 Windows 用户已注册的 Codex Desktop 安装包自带的 CLI。旧版安装依次回退到托管 CLI 缓存和 `PATH`。如需固定版本，可将 `CODEX_BIN` 指向该缓存以外的自定义可执行文件。
 
 ```powershell
 git clone https://github.com/gaotong132/codex-anywhere.git

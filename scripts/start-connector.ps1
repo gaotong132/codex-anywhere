@@ -229,10 +229,15 @@ if (-not $compiledConnector) {
     throw 'Compiled connector is missing. Run npm run build:node.'
 }
 
-$desktopCodex = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin') `
-    -Filter codex.exe -Recurse -File -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-if (-not $desktopCodex -and -not (Get-Command codex.exe -ErrorAction SilentlyContinue)) {
+$resolveCli = @'
+import { pathToFileURL } from 'node:url';
+const { resolveCodexExecutable } = await import(pathToFileURL(process.argv[1]).href);
+console.log(await resolveCodexExecutable(process.env.CODEX_BIN, {
+  preferDesktopPackage: process.env.CODEX_CONNECTOR_MODE?.trim().toLowerCase() !== 'headless',
+}));
+'@
+$cliPath = & $nodePath --input-type=module -e $resolveCli (Join-Path $projectRoot 'build\connector\codex-executable.js')
+if ($LASTEXITCODE -ne 0 -or -not $cliPath -or -not (Get-Command -Name $cliPath -CommandType Application -ErrorAction SilentlyContinue)) {
     throw 'Codex CLI executable was not found.'
 }
 

@@ -40,7 +40,10 @@ if (process.argv.includes('--server')) {
     return true;
   });
   const endpoint = integration ? await startBrowserEndpoint(broker, endpointFile) : undefined;
-  const child = spawn(await resolveCodexExecutable(process.env.CODEX_BIN || 'codex'), ['app-server', '--listen', 'stdio://'], {
+  const bin = await resolveCodexExecutable(process.env.CODEX_BIN, {
+    preferDesktopPackage: process.env.CODEX_CONNECTOR_MODE?.trim().toLowerCase() !== 'headless',
+  });
+  const child = spawn(bin, ['app-server', '--listen', 'stdio://'], {
     cwd: process.cwd(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     env: { ...process.env, CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop' },
   });
