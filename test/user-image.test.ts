@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { userImageAttachments } from '../src/shared/user-image.js';
 import { mapTurns } from '../src/connector/app-server-history.js';
-import { readRolloutTail } from '../src/connector/rollout-tail.js';
+import { internals as rollout, readRolloutTail } from '../src/connector/rollout-tail.js';
 import { ownsPendingSubmission, canStopOwnedTurn } from '../web/src/app-utils.js';
 import { buildImageMessage, getClipboardImages } from '../web/src/image-utils.js';
 import { historyItems, mergeHistorySnapshot } from '../web/src/history-utils.js';
@@ -71,6 +71,24 @@ test('history hydration matches the entire image batch and keeps identical text 
   assert.deepEqual(shown.map(({ id, attachments }) => ({ id, attachments })), [
     { id: 'old', attachments: old.attachments }, { id: 'sending', attachments },
   ]);
+});
+
+test('text-only Desktop delivery restores both screenshots from mirrored delegation output', () => {
+  const { turnText } = buildImageMessage('Compare uploaded screenshots', images);
+  const escaped = turnText.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const output = `<codex_delegation><source_thread_id>source-fixture</source_thread_id><input>${escaped}</input></codex_delegation>`;
+  const item = { type: 'function_call_output', name: 'send_message_to_thread', output };
+  const projected = rollout.mapRolloutRows([
+    { type: 'response_item', payload: item },
+    { type: 'event_msg', payload: { type: 'item_completed', item: { ...item, type: 'FunctionCallOutput' } } },
+  ]);
+  assert.equal(projected.length, 1);
+  const native = mapTurns([{ id: 'fixture', items: [{ ...item, type: 'FunctionCallOutput' }] }])[0].items;
+  for (const items of [projected, native]) {
+    assert.equal(items[0].text, 'Compare uploaded screenshots');
+    assert.deepEqual(items[0].attachments, attachments);
+    assert.equal(items[0].contexts[0].kind, 'delegation');
+  }
 });
 
 test('clipboard keeps every image file in either browser representation', () => {

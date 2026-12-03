@@ -68,7 +68,7 @@ export function mapTurns(turns: unknown) {
           phase: item.phase || '',
           status: item.status || '',
           ...content,
-          ...(userMessage ? imageAttachmentFields(userImageAttachments(item.content || extractText(item))) : {}),
+          ...(userMessage && !injectedUserMessage ? imageAttachmentFields(userImageAttachments(item.content || extractText(item))) : {}),
           ...(questions ? { questions } : {}),
           ...timing,
         };
