@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loadHistoryPage } from '../web/src/history-page-loader.js';
 import { historyItems, mergeHistorySnapshot, prependHistoryPage } from '../web/src/history-utils.js';
 import type { HistoryPage } from '../web/src/app-types.js';
-import type { BridgeRequest } from '../web/src/bridge-request-manager.js';
+import { BridgeRequestManager, type BridgeRequest } from '../web/src/bridge-request-manager.js';
 
 const summary: HistoryPage = {
   nextCursor: 'older', turns: [
@@ -105,4 +105,45 @@ test('a newer summary turn keeps its running status when the parallel live snaps
   assert.equal(loaded.snapshot?.turns[0]?.id, 'new-turn');
   assert.equal(loaded.snapshot?.turns[0]?.status, 'inProgress');
   assert.equal(loaded.items.at(-1)?.text, 'next question');
+});
+
+test('an interrupted persisted turn takes precedence over an earlier in-progress tail read', async () => {
+  const current: HistoryPage = { ...summary, source: 'rolloutPage', activityId: 'native',
+    turns: [{ ...summary.turns[0], id: 'rollout:session:0:10', status: 'interrupted' }] };
+  const stale: HistoryPage = { ...live, source: 'rolloutTail', activityId: 'native', compactionStartedAt: 1700000000000,
+    turns: [{ ...live.turns[0], id: 'tail:session', status: 'inProgress' }] };
+  const read: BridgeRequest = async <T>(_action: string, payload: Record<string, unknown>) =>
+    (payload.mode === 'live' ? stale : current) as T;
+  const result = await loadHistoryPage(read, 'session', null, 6);
+  assert.equal(result.snapshot?.turns[0].status, 'interrupted');
+  assert.equal(result.snapshot?.compactionStartedAt, null);
+});
+
+test('leaving a conversation drops both history requests from reconnect replay without cancelling a turn', async () => {
+  const sent: string[] = [];
+  let sequence = 0;
+  const manager = new BridgeRequestManager({ isConnected: () => true, createId: () => String(++sequence),
+    send(frame) { sent.push(frame.action); return true; } });
+  const turn = manager.request('turn.start', { text: 'keep going' });
+  const controller = new AbortController();
+  const history = loadHistoryPage(manager.request.bind(manager), 'session', null, 6, controller.signal);
+  assert.equal(manager.size, 3);
+  controller.abort();
+  await assert.rejects(history);
+  assert.equal(manager.size, 1);
+  sent.length = 0;
+  manager.replay();
+  assert.deepEqual(sent, ['turn.start']);
+  manager.handle({ type: 'response', requestId: '1', ok: true, data: {} });
+  await turn;
+  assert.equal(manager.size, 0);
+});
+
+test('a mismatched conversation is rejected before it can be merged or shown', async () => {
+  for (const mismatch of ['conversation', 'live']) {
+    const read: BridgeRequest = (async (_action, payload) => ({
+      ...(payload.mode === 'live' ? live : summary), threadId: payload.mode === mismatch ? 'other' : 'session',
+    })) as BridgeRequest;
+    await assert.rejects(loadHistoryPage(read, 'session', null, 6), /session_delivery_mismatch/);
+  }
 });

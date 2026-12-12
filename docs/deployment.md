@@ -223,6 +223,25 @@ automatically. Refreshing before success discards the in-memory code; reopen or 
 
 ## 4. Verify
 
+After pairing, select a device and open a test conversation. Check that a new message appears once,
+survives a refresh and stays on that device when you switch machines. Scroll up to load older messages.
+Switch conversations before a slow page finishes loading and confirm the previous chat never replaces the selected one.
+
+### Desktop support
+
+Use the selected connector's `connector.status` to diagnose missing controls after a Desktop update.
+`codexOnline` describes the connector's app-server. `desktopOnline` describes the Desktop app tools.
+`desktopInputOnline` indicates whether the connector found an input route.
+
+| `desktopInputTransport` | What to expect |
+| --- | --- |
+| `appTools` | Send text and file references. Model and reasoning choices apply on send if advertised. Handle Fast, approvals, stopping and permissions on the computer for Desktop-owned tasks. |
+| `owner` | Desktop exposes its native channel. Controls depend on the specific thread, its owner and the current turn. |
+| `unavailable` | Check that Desktop is running under the same Windows user. Update and [restart the Windows connector](#windows-connector-restart), then refresh the browser. |
+
+Check `capabilities.desktopNativeImages` and `capabilities.desktopNativeState` independently. If you need browser-based
+approvals while your PC is off, start the task on a [Linux connector](#2b-install-a-724-linuxecs-connector).
+
 Desktop versions that remove the owner/follower IPC can use their advertised `send_message_to_thread`
 app tool for text and file-link input. The connector checks its schema before use, binds caller and
 destination to the same selected local task, serializes input, and verifies the acknowledged task ID.
@@ -379,19 +398,13 @@ When pinning a release, replace the first step with that tag's fetch/checkout. P
 and DPAPI identity. Check `relay.sh devices` afterward; startup errors are in
 `%USERPROFILE%\.codex-anywhere\last-start-error.log`. Do not stop Codex Desktop.
 
-Web messages for existing Windows sessions use Desktop's `codex-ipc` native input channel and the instance that owns the thread. Idle input starts a turn; running input steers the existing turn. Desktop permissions, working directory and thread settings are inherited. Web model, reasoning and Fast updates use the native owner with a conditional update and read-back verification; sending never replays stale Connector model overrides. Messages are normal user input, no longer `send_message_to_thread` delegations. Existing history is not rewritten.
+After the restart, check [Desktop support](#desktop-support) for the selected device. Updating the relay alone
+leaves the Windows process unchanged. A connector restart preserves pairing. The browser needs a refresh to
+load the updated web app.
 
-Selecting or refreshing a Web conversation never opens or switches the current Desktop page. Model reads prefer the native owner's live settings. For unloaded threads or unavailable live settings, `thread/read` with `includeTurns: false` returns the last saved model and reasoning effort, displayed read-only with a source tooltip. This path does not infer defaults, load full history, or add polling or caching; unknown Fast settings remain unknown. Native state updates restore the live display.
-
-A cold thread is opened in Desktop first, which may change the selected desktop chat. This integration uses an internal owner/follower protocol, verified with client 26.1013.4894.0, rather than a stable public API. Incompatible protocols or unavailable owners fail explicitly, without creating a second writer or falling back to delegation. Desktop's gated experimental user-message admission feature is not enabled by this bridge.
-
-If Web reports that native input is not ready, open the target thread in Desktop under the same Windows user, then update and actually restart the Windows Connector. Updating ECS alone cannot replace the old PC process. Pairing is preserved. Metadata operations (read, rename, archive and navigate) still discover `codex-app-tools-*`, with capability-checked compatibility for legacy `codex-browser-use-*` hosts.
-
-Concurrent connection/initialization requests are shared; one timeout does not close other in-flight requests. Requests and ordinary responses are bounded at 8 MiB; the separate follower-state connection accepts snapshots up to 32 MiB for long conversations. Larger frames are rejected before allocating their bodies. Requests are bound to the target thread and owner, and the Connector never advertises ownership. `connector.status` exposes `desktopOnline` / `desktopTools` for app tools and `desktopInputOnline` for native input initialization; these do not imply every thread is loaded and are separate from app-server `codexOnline`.
-
-The follower-state reader validates the control fields it consumes, independently of the broadcast version number. Added fields and compatible version changes work automatically; patches must keep the snapshot's version, owner and revision sequence. Invalid control fields invalidate cached settings and report an incompatible state format. Request versions remain pinned and Desktop still validates every mutation. This was verified with client 26.1111.2228.0 and regression fixtures for older and future compatible broadcast versions.
-
-After native state recovers, Web retries a failed permission read once. A model catalog arriving after its matching native settings enables the selector immediately, without waiting for the next status poll. Read-only model settings and failed permission reads provide explicit retry controls. Unknown or mismatched state remains read-only; edits still require the existing native checks and confirmation.
+On hosts with native `codex-ipc`, reading the last saved settings can work even for an unloaded thread.
+Sending to that thread may open it in Desktop. A changed owner or missing state update invalidates the controls
+until a fresh snapshot arrives. Hosts with only app tools use their advertised message capabilities.
 
 A warning that a message may have arrived means the submission outcome is uncertain. Web reloads the conversation and preserves the draft; it never resends automatically or switches channels. Only the owner's explicit precondition error that the active turn already ended permits trying a new turn. Check history and replies before retrying.
 
@@ -418,7 +431,8 @@ Keep the current and previous deployment plus needed base/container images; do n
 | Symptom | Check |
 | --- | --- |
 | Windows remains offline | Check the same user's running Desktop, awake computer, Connector approval and `last-start-error.log`; a scheduled task alone does not prove connectivity |
-| Desktop permission choices are unavailable | Updated connectors use the native Desktop owner to read and change the current chat’s permissions while idle. Running tasks and pending requests cannot change modes. Full access requires `CODEX_ALLOW_FULL_ACCESS=1`; unknown configurations show Custom permissions. If the owner is unavailable, open that chat on Desktop and retry. Refresh permissions after a concurrent change. |
+| Desktop permission choices are unavailable | Check [Desktop support](#desktop-support). On the app tools route, change permissions on the computer. Native changes require an idle thread and no pending approval. Full access also requires `CODEX_ALLOW_FULL_ACCESS=1`. |
+| The model picker is read-only | Check which model and reasoning fields the Desktop host advertises. Retry after reconnecting. The last saved selection may be visible before live settings are available. |
 | Linux reports no login or executable | Check systemd `User`, `HOME`, executable paths and that account's `codex login status` |
 | Browser storage was cleared | Generate a new pairing link for that profile and revoke the retired device if appropriate; do not reset the whole registry |
 | HTML still shows source or relative images are missing | Refresh Web, update the Connector and check that the image paths resolve to readable JPEG/PNG/WebP files |
@@ -738,6 +752,8 @@ Update Web and the PC Connector, and actually restart the Connector. Existing pa
 
 
 ### Native Desktop controls (2026-10-20)
+
+These checks apply only to the native `owner` route. Check [Desktop support](#desktop-support) first.
 
 Native operational state is subscribed only for recently viewed chats (at most four; released after 60 seconds without reads). Owner identity and revision continuity are checked; gaps or disconnects invalidate controls and require a fresh snapshot. Raw snapshots never reach Web. History remains bounded and paginated. Uploaded originals are validated before becoming `localImage` input; arbitrary browser-provided paths are rejected. Supported command/file/permission approvals bind owner, request ID and request contents, verify pending state before acting, and verify removal afterwards. Oversized or unsupported requests stay on Desktop. No permanent approval rule is added. Protocol rejection is distinguished from uncertain delivery; uncertain mutations are never automatically retried.
 

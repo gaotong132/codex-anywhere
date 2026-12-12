@@ -182,3 +182,24 @@ test('late image responses after disconnect or session switch cannot publish or 
   assert.equal(calls, 3);
   assert.deepEqual(published, []);
 });
+
+test('a moving live window keeps long runs of omitted rows before their surviving anchors', () => {
+  const current = Array.from({ length: 800 }, (_, i) => row('saved-' + i, 'note-' + i, i));
+  const latest = [current[200], current[799], row('end', 'new reply', 800)]
+    .map((item, i) => ({ ...item, id: 'window-' + i }));
+  const merged = partial(current, latest);
+  assert.deepEqual(merged.map(item => item.id), [...current.map(item => item.id), 'window-2']);
+  assert.equal(merged[199], current[199]);
+  assert.deepEqual(partial(merged, latest), merged);
+});
+
+test('partial snapshots preserve untimed rows between existing messages and order a missing suffix by time', () => {
+  const first = row('a', 'first', 1);
+  const middle = row('b', 'untimed', 2, { completedAt: null });
+  const third = row('c', 'third', 3);
+  const last = row('d', 'last', 4);
+  const next = row('e', 'next', 5);
+  const merged = partial([first, middle, third, last], [third, next]);
+  assert.deepEqual(merged.map(item => item.id), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(partial([first, middle], [next]).map(item => item.id), ['a', 'b', 'e']);
+});

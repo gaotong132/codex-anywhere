@@ -6,6 +6,8 @@ import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { AppServerRpc } from './app-server-rpc.js';
+import { InFlightReads } from './inflight-reads.js';
 import { CompactionProgressReader } from './compaction-progress.js';
 import {
   readRolloutContextUsage,
@@ -75,12 +77,6 @@ type CodexAppServerOptions = {
   allowFullAccess?: boolean;
   modelSettingsPath?: string;
 };
-type PendingRpc = {
-  method: string;
-  resolve: (value: any) => void;
-  reject: (reason: Error) => void;
-  timer: NodeJS.Timeout;
-};
 type SessionMetadata = { cwd: string; path: string; canAcceptDirectInput: boolean };
 type ModelOption = {
   model: string;
@@ -131,8 +127,8 @@ export class CodexAppServer extends EventEmitter {
   allowFullAccess: boolean;
   child: ChildProcessWithoutNullStreams | null;
   readyPromise: Promise<void> | null;
-  nextId: number;
-  pending: Map<number, PendingRpc>;
+  private readonly rpc = new AppServerRpc(message => this.writeRpc(message));
+  get pending() { return this.rpc.pending; }
   approvals: Map<string, PendingApproval>;
   activeTurns = new Map<string | symbol, TurnContext>();
   private deletingThreads = new Set<string>();
@@ -140,15 +136,15 @@ export class CodexAppServer extends EventEmitter {
   private threadRelease: Promise<void>;
   private runtimeRelease: Promise<void> | null = null;
   private compactionProgress = new CompactionProgressReader();
-  private inflightRpcs = new Set<Promise<unknown>>();
   private releaseRuntimeAfterTurn: boolean;
   sessionMetadata: Map<string, SessionMetadata>;
   sessionModelSettings: Map<string, RolloutModelSettings>;
   private modelSettingsPath: string | null;
   sessionPermissionModes: Map<string, PermissionMode>;
   modelCatalogCache: { expiresAt: number; models: ModelOption[] } | null;
-  private modelCatalogRead: Promise<ModelOption[]> | null = null;
-  private sessionListReads = new Map<string, Promise<any[]>>();
+  private readonly catalogReads = new InFlightReads<ModelOption[]>();
+  private readonly sessionListReads = new InFlightReads<Awaited<ReturnType<CodexAppServer['readSessionList']>>>();
+  private readonly tailReads = new InFlightReads<Awaited<ReturnType<typeof readRolloutTail>>>();
   private historyReplacement = 0;
   turnDiffs: Map<string, TurnDiffDocument>;
 
@@ -164,8 +160,6 @@ export class CodexAppServer extends EventEmitter {
     this.allowFullAccess = options.allowFullAccess === true;
     this.child = null;
     this.readyPromise = null;
-    this.nextId = 0;
-    this.pending = new Map();
     this.approvals = new Map();
     this.threadRelease = Promise.resolve();
     this.releaseRuntimeAfterTurn = options.releaseRuntimeAfterTurn === true;
@@ -232,13 +226,13 @@ export class CodexAppServer extends EventEmitter {
 
   async listSessions(options: { cwd?: string } = {}) {
     const cwd = options.cwd ? resolveAllowedWorkspace(this.allowedRoots, options.cwd) : '';
-    const pending = this.sessionListReads.get(cwd);
-    if (pending) return pending;
-    const reading = this.readSessionList(cwd).finally(() => {
-      if (this.sessionListReads.get(cwd) === reading) this.sessionListReads.delete(cwd);
-    });
-    this.sessionListReads.set(cwd, reading);
-    return reading;
+    return this.sessionListReads.run(cwd, () => this.readSessionList(cwd));
+  }
+
+  private invalidateHistoryReads() {
+    this.historyReplacement++;
+    this.sessionListReads.clear();
+    this.tailReads.clear();
   }
 
   private async readSessionList(cwd: string) {
@@ -363,6 +357,7 @@ export class CodexAppServer extends EventEmitter {
       // Native deletion maintains Codex's history/indexes. Never remove paths
       // supplied by the browser or touch the session's project directory.
       await this.rpcRaw('thread/delete', { threadId: id });
+      this.invalidateHistoryReads();
       this.sessionMetadata.delete(id);
       this.sessionPermissionModes.delete(id);
       this.sessionModelSettings.delete(id);
@@ -522,7 +517,8 @@ export class CodexAppServer extends EventEmitter {
     threadId: string, filePath?: string, options: { paged?: boolean; cursor?: string | null } = {},
   ) {
     if (!filePath) throw new Error('session_history_unavailable');
-    const page = await readRolloutTail({ filePath, threadId, ...options });
+    const key = JSON.stringify([filePath, threadId, Boolean(options.paged), options.cursor ?? null]);
+    const page = await this.tailReads.run(key, () => readRolloutTail({ filePath, threadId, ...options }));
     let compactionStartedAt: number | null = null;
     if (!options.cursor && page.turns[0]?.status === 'inProgress' && page.activityId) {
       const active = this.getActiveTurn(threadId);
@@ -875,17 +871,12 @@ export class CodexAppServer extends EventEmitter {
     if (this.modelCatalogCache && this.modelCatalogCache.expiresAt > Date.now()) {
       return this.modelCatalogCache.models;
     }
-    if (!this.modelCatalogRead) {
-      const reading = this.readModelCatalog().finally(() => {
-        if (this.modelCatalogRead === reading) this.modelCatalogRead = null;
-      });
-      this.modelCatalogRead = reading;
-    }
+    const reading = this.catalogReads.run('models', () => this.readModelCatalog());
     if (options.allowStale && this.modelCatalogCache) {
-      void this.modelCatalogRead.catch(() => {});
+      void reading.catch(() => {});
       return this.modelCatalogCache.models;
     }
-    return this.modelCatalogRead;
+    return reading;
   }
 
   private async readModelCatalog(): Promise<ModelOption[]> {
@@ -997,7 +988,7 @@ export class CodexAppServer extends EventEmitter {
         editReverted = true;
         // Revert can allocate a replacement rollout and leave the old file on
         // disk. Follow the new path and ignore earlier list/read responses.
-        this.historyReplacement++;
+        this.invalidateHistoryReads();
         const replacement = reverted?.thread;
         if (replacement?.id && replacement.id !== resolvedThreadId) {
           this.sessionMetadata.delete(resolvedThreadId);
@@ -1085,7 +1076,7 @@ export class CodexAppServer extends EventEmitter {
         try {
           // Let already dispatched RPCs finish. New calls wait for the next
           // runtime, including later steps of an existing multi-RPC operation.
-          await Promise.allSettled([...this.inflightRpcs]);
+          await this.rpc.drain();
           if (this.child !== child || this.activeTurns.size) return;
           const exited = new Promise<void>((resolve, reject) => {
             const timer = setTimeout(() => reject(new Error('codex_writer_release_timeout')), 5_000);
@@ -1258,32 +1249,11 @@ export class CodexAppServer extends EventEmitter {
       await this.runtimeRelease;
       await this.ensureStarted();
     }
-    const id = ++this.nextId;
-    const promise = new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Codex RPC timeout: ${method}`));
-      }, timeoutMs);
-      timer.unref?.();
-      this.pending.set(id, { method, resolve, reject, timer });
-    });
-    try {
-      this.writeRpc({ jsonrpc: '2.0', id, method, params });
-    } catch (error) {
-      const pending = this.pending.get(id);
-      if (pending) {
-        clearTimeout(pending.timer);
-        this.pending.delete(id);
-        pending.reject(error instanceof Error ? error : new Error(String(error)));
-      }
-    }
-    this.inflightRpcs.add(promise);
-    try { return await promise; }
-    finally { this.inflightRpcs.delete(promise); }
+    return this.rpc.request<T>(method, params, timeoutMs);
   }
 
   sendRpcNotification(method: string, params: JsonObject, includeId = false) {
-    this.writeRpc({ jsonrpc: '2.0', ...(includeId ? { id: ++this.nextId } : {}), method, params });
+    this.rpc.notify(method, params, includeId);
   }
 
   writeRpc(message: JsonObject) {
@@ -1301,16 +1271,7 @@ export class CodexAppServer extends EventEmitter {
       this.handleServerRequest(message);
       return;
     }
-    if (message.id != null && (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'))
-      && this.pending.has(message.id)) {
-      const pending = this.pending.get(message.id);
-      if (!pending) return;
-      this.pending.delete(message.id);
-      clearTimeout(pending.timer);
-      if (message.error) pending.reject(new Error(message.error.message || JSON.stringify(message.error)));
-      else pending.resolve(Object.hasOwn(message, 'result') ? message.result : message);
-      return;
-    }
+    if (message.id != null) return this.rpc.handleResponse(message);
     if (typeof message.method === 'string') this.handleNotification(message.method, message.params || {});
   }
 
@@ -1519,11 +1480,7 @@ export class CodexAppServer extends EventEmitter {
   handleExit(error: Error, child = this.child) {
     if (!child || this.child !== child) return;
     this.child = null;
-    for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
-      pending.reject(error);
-    }
-    this.pending.clear();
+    this.rpc.rejectAll(error);
     this.approvals.clear();
     for (const active of this.activeTurns.values()) {
       this.emitTurn('turn.error', { error: publicError(error) }, active);

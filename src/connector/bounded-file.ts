@@ -13,6 +13,21 @@ export function sameFileSnapshot(left: FileSnapshot, right: FileSnapshot) {
     && left.dev === right.dev && left.ino === right.ino;
 }
 
+/** Fill exactly the caller's checked window, even when the OS returns short reads. */
+export async function readFileRange(handle: FileHandle, start: number, end: number, errorPrefix: string) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
+    throw new Error(`${errorPrefix}_invalid_range`);
+  }
+  const bytes = Buffer.alloc(end - start);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, start + offset);
+    if (!bytesRead) throw new Error(`${errorPrefix}_file_changed`);
+    offset += bytesRead;
+  }
+  return bytes;
+}
+
 /** Allocate only the checked size; never follow a growing file to EOF. */
 export async function readBoundedFile(handle: FileHandle, maxBytes: number, errorPrefix: string, stats?: Stats) {
   const initial = stats || await handle.stat();
@@ -20,14 +35,8 @@ export async function readBoundedFile(handle: FileHandle, maxBytes: number, erro
   if (!Number.isSafeInteger(initial.size) || initial.size < 0 || initial.size > maxBytes) {
     throw new Error(`${errorPrefix}_too_large`);
   }
-  const bytes = Buffer.alloc(initial.size);
-  let offset = 0;
-  while (offset < bytes.length) {
-    const result = await handle.read(bytes, offset, bytes.length - offset, offset);
-    if (!result.bytesRead) break;
-    offset += result.bytesRead;
-  }
-  if (offset !== bytes.length || !sameFileSnapshot(fileSnapshot(initial), fileSnapshot(await handle.stat()))) {
+  const bytes = await readFileRange(handle, 0, initial.size, errorPrefix);
+  if (!sameFileSnapshot(fileSnapshot(initial), fileSnapshot(await handle.stat()))) {
     throw new Error(`${errorPrefix}_file_changed`);
   }
   return bytes;

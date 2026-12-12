@@ -200,7 +200,9 @@ Run on the relay host:
 ./scripts/relay.sh revoke
 ```
 
-The running relay reloads the registry and closes a revoked connection, normally within 30 seconds.
+Each relay heartbeat uses one fresh registry snapshot for all connections. It checks the role, device ID
+and public key, including the sponsoring browser of each linked device. Revoked connections normally close
+within 30 seconds. A registry read or parse error during a heartbeat closes connections until a retry succeeds.
 
 ## If access may be compromised
 

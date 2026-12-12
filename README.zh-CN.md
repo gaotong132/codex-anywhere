@@ -8,20 +8,24 @@ Codex Anywhere 是一款供个人使用的自托管网页应用。Codex 和项�
 
 ![手机上的会话列表、实时进度和文件预览](docs/assets/readme-hero.png)
 
-- **实时查看进度**，随时在原会话里补充指令。
-- **一次发送多张截图**，每条消息最多 8 张。其他文件可单独上传，最大 100 MiB。
-- **查看代码改动**，预览 Markdown、HTML 和图片，下载生成的文件。
+## 在手机上能做什么？
+
+- **继续原会话**，查看执行进度、工具调用摘要和上下文用量，随时补充指令。长会话先显示最近内容，向上滚动可读更早的记录。
+- **发截图和文件**，每条消息最多发 8 张截图。PDF、ZIP 等文件可单独上传，单个最大 100 MiB。
+- **检查改动**，点开文件变更统计查看本轮代码差异，直接预览源码、Markdown、Mermaid 图表、HTML 和图片。
+- **取回结果**，确认后下载生成的文件。网络中断后，用原浏览器重新连接即可续传。
+- **切换设备**，在侧栏查看在线状态。两台设备在线时，点设备名就能切换。
 
 ## 在哪台设备上运行 Codex？
 
-给每台运行 Codex 的设备安装一个连接器，就能在侧栏切换设备。每台设备保留自己的会话和文件。
+每台运行 Codex 的设备各装一个连接器。切换设备时，会话、文件和正在运行的任务都留在原设备上。
 
 | 使用场景 | 运行方式 |
 | --- | --- |
 | 继续已有的桌面会话 | 在 **Windows 电脑**上登录并运行 Codex Desktop，保持联网，避免休眠。 |
 | 笔记本关机后继续运行任务 | 在 **Linux 服务器**上登录 Codex CLI 并启动任务。不同会话可以并行运行。 |
 
-Desktop 会话支持的远程操作取决于桌面端版本。如果网页上无法审批、停止任务或修改权限，请在电脑端操作。
+如果 Desktop 提供相应接口，可以在网页选择下一条消息使用的**模型和思考强度**。部分版本仍需在电脑上审批、停止任务或修改权限。由连接器运行的任务可在网页处理审批或停止当前轮次。详见[桌面端支持情况](docs/deployment.zh-CN.md#桌面端支持情况)。
 
 ## 快速上手
 
@@ -56,6 +60,6 @@ Desktop 会话支持的远程操作取决于桌面端版本。如果网页上无
 
 配对后的浏览器可以查看会话，也能预览项目目录外的部分文件。只配对你信任的浏览器，发现安全问题请按[安全策略](docs/SECURITY.zh-CN.md)私下报告。
 
-[常见问题](docs/deployment.zh-CN.md#排查问题) · [更新日志](CHANGELOG.zh-CN.md) · [参与贡献](docs/CONTRIBUTING.zh-CN.md) · [社区讨论](https://github.com/gaotong132/codex-anywhere/discussions) · [提交问题](https://github.com/gaotong132/codex-anywhere/issues)
+[常见问题](docs/deployment.zh-CN.md#排查问题) · [浏览器扩展（实验性）](extension/README.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [参与贡献](docs/CONTRIBUTING.zh-CN.md) · [社区讨论](https://github.com/gaotong132/codex-anywhere/discussions) · [提交问题](https://github.com/gaotong132/codex-anywhere/issues)
 
 本项目由社区独立维护，与 OpenAI 无隶属关系。采用 [MIT 许可证](LICENSE)。

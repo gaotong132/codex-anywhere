@@ -138,3 +138,18 @@ test('saved permission tokens survive workspace normalization but detect actual 
   await appendFile(path, row({ ...settings, active_permission_profile: { id: 'restricted-custom' } }));
   assert.equal((await readRolloutPermissionSnapshot(path)).mode, 'custom');
 });
+
+test('a newer custom profile alone supersedes the old full-access projection', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'permission-profile-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'rollout.jsonl');
+  const setting = (value: object) => JSON.stringify({ type: 'event_msg', payload: {
+    type: 'thread_settings_applied', thread_settings: value,
+  } }) + '\n';
+  await writeFile(path, row(full) + setting({ active_permission_profile: { id: 'limited' } }));
+  const current = await readRolloutPermissionSnapshot(path);
+  assert.equal(current.mode, 'custom');
+  assert.equal(current.networkAccess, false);
+  await writeFile(path, row(full) + setting({ activePermissionProfile: { id: 'limited' } }));
+  assert.deepEqual(await readRolloutPermissionSnapshot(path), current);
+});

@@ -35,10 +35,20 @@ attachment, file-access, or rendering behavior.
 | `scripts` | Relay administration plus Windows and Linux connector installation/watchdogs |
 | `docs` / `deploy` | User documentation, diagrams, and optional ingress example |
 
-Keep the top-level UI and app-server adapter as orchestration layers. Browser request lifetime and replay
-belong in `bridge-request-manager`; environment/session-scoped model and permission state belong in
-`session-configuration`. Connector workspace policy, approval mapping, and history projection stay in
-their focused `src/connector` modules instead of accumulating in the process/RPC adapter.
+### Where to make changes
+
+| Change | Start here |
+| --- | --- |
+| Initial history, polling or reconnect | [Page loader](../web/src/history-page-loader.ts), [live updates](../web/src/live-history.ts), [request lifecycle](../web/src/bridge-request-manager.ts) |
+| Model and permission settings | [Per-session configuration](../web/src/session-configuration.ts) and [Desktop capabilities](../src/connector/codex-desktop.ts) |
+| Message identity, older pages or partial snapshots | [History reconciliation](../web/src/history-merge.ts) and [history tests](../test/history-resume.test.ts) |
+| Reading saved conversations and settings | [Bounded rows](../src/connector/rollout-file.ts), [history projection](../src/connector/rollout-tail.ts), [saved settings](../src/connector/rollout-settings.ts) |
+| Outbound RPCs and concurrent reads | [RPC lifetime](../src/connector/app-server-rpc.ts) and [shared reads](../src/connector/inflight-reads.ts) |
+| Device presence and encrypted frame routing | [Routing](../src/server/relay-routing.ts) and [device approvals](../src/server/device-registry.ts) |
+
+Keep the top-level UI and app-server adapter focused on orchestration. Share only identical in-flight reads.
+Include every result-changing option in the key, and clear affected reads after a history replacement.
+Keep ordered writes, approvals and message delivery separate. Test late responses after a session switch or deletion.
 
 ## Design rules
 

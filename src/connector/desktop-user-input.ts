@@ -1,3 +1,4 @@
+import { InFlightReads } from './inflight-reads.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DesktopState } from './desktop-state.js';
@@ -12,7 +13,7 @@ export class DesktopUserInput {
   readonly state: DesktopState;
   private readonly statePipe: DesktopInputPipe;
   private queues = new Map<string, Promise<unknown>>();
-  private owners = new Map<string, Promise<{ id: string; settings: Record<string, any> }>>();
+  private readonly owners = new InFlightReads<{ id: string; settings: Record<string, any> }>();
 
   constructor(private openThread: (threadId: string, timeoutMs?: number) => Promise<unknown>, private timeoutMs: number,
     pipe = new DesktopInputPipe(), statePipe = new DesktopInputPipe(pipe.path, true)) {
@@ -36,13 +37,7 @@ export class DesktopUserInput {
 
   owner(threadId: string, open = true, timeoutMs = this.timeoutMs) {
     const key = JSON.stringify([threadId, open, timeoutMs]);
-    const pending = this.owners.get(key);
-    if (pending) return pending;
-    const reading = this.readOwner(threadId, open, timeoutMs).finally(() => {
-      if (this.owners.get(key) === reading) this.owners.delete(key);
-    });
-    this.owners.set(key, reading);
-    return reading;
+    return this.owners.run(key, () => this.readOwner(threadId, open, timeoutMs));
   }
 
   private async readOwner(threadId: string, open: boolean, timeoutMs: number) {
