@@ -4,6 +4,9 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- Keep earlier messages in long conversations, skip repeated rendering work on unchanged polls and cancel obsolete history reads when switching chats.
+- Recognize interrupted turns and newer custom permission profiles. Ignore late session metadata after deletion or history replacement.
+- Share concurrent connector reads and read the relay registry once per heartbeat, including checks for linked browsers.
 - Upgrade Mermaid to 12.2.0 and KaTeX to 0.18.10. Explicitly keep Dagre/classic rendering, the existing dark palette and lazy loading; retain source fallback on render failure. Align Node requirements to 22.12+. Target-phone acceptance remains pending; see [migration validation](docs/mermaid-12-validation.md).
 
 ## v0.4.5 — 2026-10-22

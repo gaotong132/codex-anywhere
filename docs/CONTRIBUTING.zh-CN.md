@@ -34,9 +34,19 @@ npm run build
 | `scripts` | 转发服务管理，以及 Windows、Linux 连接器安装和守护 |
 | `docs` / `deploy` | 用户文档、示意图和可选入口示例 |
 
-顶层 UI 与 app-server 适配器只承担编排职责。浏览器请求的生命周期与重放放在
-`bridge-request-manager`，按执行环境/会话隔离的模型与权限状态放在 `session-configuration`；连接器的
-工作区策略、审批映射与历史投影分别留在聚焦的 `src/connector` 模块中，避免重新堆回进程/RPC 适配器。
+### 按任务查找代码
+
+| 修改内容 | 相关模块 |
+| --- | --- |
+| 加载首屏、轮询和重连 | [分页加载](../web/src/history-page-loader.ts)、[实时更新](../web/src/live-history.ts)、[请求管理](../web/src/bridge-request-manager.ts) |
+| 模型与权限 | [会话配置](../web/src/session-configuration.ts)、[桌面端能力检测](../src/connector/codex-desktop.ts) |
+| 消息去重、加载旧记录和合并实时片段 | [历史合并](../web/src/history-merge.ts)、[回归测试](../test/history-resume.test.ts) |
+| 读取会话文件和设置 | [分段读取](../src/connector/rollout-file.ts)、[历史解析](../src/connector/rollout-tail.ts)、[已保存的设置](../src/connector/rollout-settings.ts) |
+| 请求超时、退出清理和并发读取 | [RPC 管理](../src/connector/app-server-rpc.ts)、[共享并发读取](../src/connector/inflight-reads.ts) |
+| 设备在线状态和加密消息转发 | [连接与路由](../src/server/relay-routing.ts)、[设备授权](../src/server/device-registry.ts) |
+
+顶层 UI 和 app-server 适配器负责协调各模块。只有条件完全相同的并发读取才能共用一次请求，键中要包含所有影响结果的参数。
+历史被替换后，及时清除受影响的读取。写入、审批和消息投递各自保持原有顺序。测试应覆盖切换或删除会话后旧响应才返回的情况。
 
 ## 设计约束
 

@@ -9,22 +9,28 @@ Windows PC or Linux server. All you need on your phone is a browser.
 
 ![Mobile views of the session list, live progress and a file preview](docs/assets/readme-hero.png)
 
-- **Follow live progress** and send new instructions in the same conversation.
-- **Send up to 8 screenshots** in one message or upload a separate file up to 100 MiB.
-- **Review code changes**, preview Markdown, HTML and images, and download generated files.
+## What can I do on my phone?
+
+- **Continue a conversation** with live progress, tool summaries and context usage. Long chats open at the latest messages. Scroll up for earlier history.
+- **Send up to 8 screenshots** in one message or upload a separate file, such as a PDF or ZIP, up to 100 MiB.
+- **Review changes** by tapping the file count to inspect the diff for a turn. Preview source code, Markdown, Mermaid diagrams, HTML and images.
+- **Download results** and resume an interrupted transfer in the same browser.
+- **Switch machines** from the sidebar. With two machines online, tap either name to switch.
+
 
 ## Where should Codex run?
 
-Install a connector on each machine you want to use. You can switch machines in the sidebar.
-Each machine keeps its own sessions and files.
+Install a connector on each machine. When you switch machines, running tasks, sessions and files stay on the original machine.
 
 | What you want to do | Where to run Codex |
 | --- | --- |
 | Continue a conversation from Codex Desktop | Keep your **Windows PC** awake and online with Desktop running and signed in. |
 | Run tasks while your laptop is off | Sign in to Codex CLI on a **Linux server** and start the task there. Separate sessions can run in parallel. |
 
-For sessions managed by Desktop, the available controls depend on your Desktop version.
-If you can't approve a request, stop a task or change permissions in the browser, use Desktop.
+**Model and permission controls** depend on where the session runs. On supported Desktop versions, you can
+choose the model and reasoning effort for your next message. Some versions require you to approve requests,
+stop tasks or change permissions on the computer. For connector-managed tasks you can handle approvals and stop
+the current turn in the browser. See [Desktop support](docs/deployment.md#desktop-support).
 
 ## Quick start
 
@@ -64,6 +70,6 @@ web app, manages trusted devices and sees connection metadata.
 
 A paired browser can read your sessions and preview some files outside the project directory. Only pair browsers you trust. Report security issues privately using the [security policy](docs/SECURITY.md).
 
-[Troubleshooting](docs/deployment.md#troubleshoot) · [Changelog](CHANGELOG.md) · [Contributing](docs/CONTRIBUTING.md) · [Discussions](https://github.com/gaotong132/codex-anywhere/discussions) · [Issues](https://github.com/gaotong132/codex-anywhere/issues)
+[Troubleshooting](docs/deployment.md#troubleshoot) · [Browser extension (experimental)](extension/README.md) · [Changelog](CHANGELOG.md) · [Contributing](docs/CONTRIBUTING.md) · [Discussions](https://github.com/gaotong132/codex-anywhere/discussions) · [Issues](https://github.com/gaotong132/codex-anywhere/issues)
 
 An unofficial community project, independent of OpenAI. [MIT license](LICENSE)
