@@ -12,16 +12,13 @@ import {
 import { SessionStatusOverlay, type SessionStatusSnapshot } from '../../src/shared/session-status';
 import { imageAttachmentFields } from '../../src/shared/user-image';
 import {
-  attachLatestAssistantFileChanges,
   appendStreamedMessageText,
   appendUniqueTimelineError,
   parseAssistantMessage,
   historyFingerprint,
-  historyItems,
   isDuplicateFinalProgress,
   latestTurnProgressItemId,
   loadKnownAttachments,
-  mergeHistorySnapshot,
   acknowledgeOptimisticUser,
   prependHistoryPage,
   resolveTimelineAttachments,
@@ -71,6 +68,7 @@ import { ConversationTimeline, preloadMessageBubble } from './conversation-timel
 import { useConversationScroll } from './use-conversation-scroll';
 import { useTimelineImages } from './timeline-images';
 import { loadHistoryPage } from './history-page-loader';
+import { initialHistoryExecution, liveHistoryUpdate, unresolvedQuestionIds } from './live-history';
 import { useConversationExecution } from './conversation-execution';
 import { SessionSidebar } from './session-sidebar';
 import { SessionRenameDialog } from './session-rename-dialog';
@@ -83,7 +81,6 @@ import {
   liveEventActivity,
   LiveActivityStatus,
   RunDetailsSheet,
-  safeActivityKind,
 } from './live-activity';
 import { ModelConfigControl } from './model-config-control';
 import { StartupScreen } from './startup-screen';
@@ -123,7 +120,7 @@ import {
 } from '../../src/shared/context-compaction';
 import type { TimelineNotice } from '../../src/shared/timeline-notice';
 import { appendTimelineNotice } from './timeline-notice-events';
-import { clearPendingCompactions, finishTimelineCompaction, startTimelineCompaction, syncTimelineCompaction } from './compaction-timeline';
+import { clearPendingCompactions, finishTimelineCompaction, startTimelineCompaction } from './compaction-timeline';
 import { PresenceIndicator } from './presence-indicator';
 import { PermissionModeControl } from './permission-mode-control';
 import { BrowserSessionStatus } from './browser-session-status';
@@ -202,10 +199,9 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const [pairingInput, setPairingInput] = useState(initialPairingInput || '');
   const [pairingError, setPairingError] = useState('');
   const [pairingDialogOpen, setPairingDialogOpen] = useState(initialPairingInput !== null);
-  const initialEnvironmentIdRef = useRef(loadSelectedEnvironmentId());
-  const [environmentId, setEnvironmentId] = useState(initialEnvironmentIdRef.current);
+  const [environmentId, setEnvironmentId] = useState(() => loadSelectedEnvironmentId());
   const [environmentIds, setEnvironmentIds] = useState(() => mergeKnownEnvironmentIds(
-    loadKnownEnvironmentIds(), [], initialEnvironmentIdRef.current,
+    loadKnownEnvironmentIds(), [], environmentId,
   ));
   const [onlineEnvironmentIds, setOnlineEnvironmentIds] = useState<string[]>([]);
   const [environmentLabels, setEnvironmentLabels] = useState<EnvironmentLabels>({});
@@ -213,7 +209,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const environmentLabelsRef = useRef(environmentLabels);
   environmentLabelsRef.current = environmentLabels;
   const [newSessionCwd, setNewSessionCwd] = useState(() => {
-    const stored = loadEnvironmentValue(NEW_SESSION_CWD_KEY, initialEnvironmentIdRef.current) || '';
+    const stored = loadEnvironmentValue(NEW_SESSION_CWD_KEY, environmentId) || '';
     return isTemporaryProjectPath(stored) ? '' : stored;
   });
   const [authenticated, setAuthenticated] = useState(false);
@@ -226,7 +222,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const [statusText, setStatusText] = useState(t('未连接', 'Disconnected'));
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionAttention, setSessionAttention] = useState<SessionAttentionState>(() => (
-    loadSessionAttention(initialEnvironmentIdRef.current)
+    loadSessionAttention(environmentId)
   ));
   const [sessionSearch, setSessionSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -237,8 +233,9 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [resolvedQuestionAnswers, setResolvedQuestionAnswers] = useState<Record<string, string>>({});
   const visibleQuestionIdsRef = useRef<string[]>([]);
-  visibleQuestionIdsRef.current = [...new Set(timeline.flatMap((item) => item.questions?.map((question) => question.id) || []))]
-    .filter((id) => !Object.prototype.hasOwnProperty.call(resolvedQuestionAnswers, id)).slice(-512);
+  visibleQuestionIdsRef.current = useMemo(
+    () => unresolvedQuestionIds(timeline, resolvedQuestionAnswers), [timeline, resolvedQuestionAnswers],
+  );
   const rememberQuestionReplies = useCallback((replies: QuestionReply[] = []) => {
     // Each reply is validated independently; a history page may cover many
     // separate question batches (the per-call maximum is not a page maximum).
@@ -1288,22 +1285,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
         followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
         latestActivityIdRef.current = state.activityId || '';
         if (snapshot) liveHistoryHydratedThreadRef.current = targetThreadId;
-        const latestStatus = state.turns[0]?.status;
-        const active = latestStatus === 'inProgress';
-        const failed = latestStatus === 'failed';
-        updateExecution({
-          state: active ? 'running' : failed ? 'failed' : 'idle',
-          compactionStartedAt: active ? epochMillis(state.compactionStartedAt) : null,
-          purpose: active ? normalizeToolPurpose(state.toolPurpose) : '',
-          detail: active ? normalizeToolPurpose(state.activityDetail) : '',
-          activity: active
-            ? safeActivityKind(state.activityKind || (state.toolPurpose ? 'planning' : 'working'))
-            : 'working',
-          startedAt: active
-            ? epochMillis(state.activityStartedAt || state.turns[0]?.startedAt) || Date.now()
-            : null,
-          progress: active ? normalizeTurnProgress(state.turnProgress) : {},
-        });
+        updateExecution(initialHistoryExecution(state));
       }
       rememberQuestionReplies(page.questionReplies);
       rememberQuestionReplies(snapshot?.questionReplies);
@@ -1311,7 +1293,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       if (cursor) setOlderHistoryError(false);
       setInitialHistoryLoaded(true);
     } catch (error) {
-      if (selectedRequestRef.current === requestVersion) {
+      if (selectedRequestRef.current === requestVersion && secureChannelRef.current === requestChannel) {
         if (cursor) setOlderHistoryError(true);
         else reportTimelineError(error);
       }
@@ -1352,80 +1334,34 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       }
       try {
         const requestChannel = secureChannelRef.current;
+        const selection = selectedRequestRef.current;
+        const version = executionVersionRef.current;
         const page = await request<HistoryPage>('session.turns.list', {
           threadId,
           limit: 2,
           mode: 'live',
           questionIds: visibleQuestionIdsRef.current,
         }, { signal: controller.signal });
-        if (disposed || threadIdRef.current !== threadId || secureChannelRef.current !== requestChannel) return;
+        if (disposed || threadIdRef.current !== threadId || selectedRequestRef.current !== selection
+          || secureChannelRef.current !== requestChannel) return;
+        if (version !== executionVersionRef.current) {
+          schedule(800);
+          return;
+        }
         rememberQuestionReplies(page.questionReplies);
         const nextContextUsage = normalizeContextUsage(page.contextUsage);
         if (nextContextUsage) setContextUsage(nextContextUsage);
-        const fingerprint = historyFingerprint(page.turns, page.turnProgress);
-        const previousFingerprint = followFingerprintRef.current;
-        const changed = Boolean(previousFingerprint && previousFingerprint !== fingerprint);
-        const latestStatus = page.turns[0]?.status;
-        const inProgress = latestStatus === 'inProgress';
-        const failed = latestStatus === 'failed';
-        updateExecution((current) => ({
-          compactionStartedAt: inProgress ? epochMillis(page.compactionStartedAt) : null,
-          purpose: inProgress ? normalizeToolPurpose(page.toolPurpose) || current.purpose : '',
-          detail: inProgress ? normalizeToolPurpose(page.activityDetail) : '',
-          activity: inProgress
-            ? safeActivityKind(page.activityKind || (page.toolPurpose ? 'planning' : 'working'))
-            : 'working',
-          startedAt: inProgress
-            ? epochMillis(page.activityStartedAt || page.turns[0]?.startedAt) || current.startedAt || Date.now()
-            : null,
-          progress: inProgress ? normalizeTurnProgress(page.turnProgress) : {},
-        }));
-        const latestItems = attachLatestAssistantFileChanges(historyItems(page.turns, page.source), page.turnProgress);
-        if (liveHistoryHydratedThreadRef.current !== threadId) {
-          liveHistoryHydratedThreadRef.current = threadId;
-        }
-        const awaitingDesktopTurn = awaitingDesktopTurnRef.current;
-        const awaitedMessageSeen = Boolean(awaitingDesktopTurn
-          && latestItems.some((item) => item.kind === 'user' && item.text.trim() === awaitingDesktopTurn.text));
-        const newActivitySeen = Boolean(awaitingDesktopTurn
-          && awaitingDesktopTurn.previousActivityId
-          && page.activityId
-          && page.activityId !== awaitingDesktopTurn.previousActivityId);
-        if (awaitingDesktopTurn && (awaitedMessageSeen || newActivitySeen)) {
-          awaitingDesktopTurn.seen = true;
-          if (page.activityId) awaitingDesktopTurn.activityId = page.activityId;
-        }
-        followFingerprintRef.current = fingerprint;
+        const update = liveHistoryUpdate(page, followFingerprintRef.current,
+          awaitingDesktopTurnRef.current, latestActivityIdRef.current);
+        if (liveHistoryHydratedThreadRef.current !== threadId) liveHistoryHydratedThreadRef.current = threadId;
+        awaitingDesktopTurnRef.current = update.awaiting;
+        followFingerprintRef.current = update.fingerprint;
         latestActivityIdRef.current = page.activityId || latestActivityIdRef.current;
-        setFollowState(inProgress || changed ? 'following' : 'synced');
-
-        if (inProgress) setExecutionState('running');
-        else if (failed) {
-          awaitingDesktopTurnRef.current = null;
-          setExecutionState('failed');
-        } else if (
-          awaitingDesktopTurn?.seen
-          && latestStatus === 'completed'
-          && (!awaitingDesktopTurn.activityId || !page.activityId || awaitingDesktopTurn.activityId === page.activityId)
-        ) {
-          awaitingDesktopTurnRef.current = null;
-          setExecutionState('completed');
-        } else if (!awaitingDesktopTurn && latestStatus === 'completed') {
-          setExecutionState((current) => current === 'running' || current === 'waiting' ? 'completed' : current);
-        }
-
-        const historyChanged = !previousFingerprint || previousFingerprint !== fingerprint;
-        if (viewport.following && (historyChanged || page.compactionStartedAt)) viewport.forceBottom = true;
-        const latestTurnIds = new Set(latestItems
-          .map((item) => item.historyTurnId)
-          .filter((turnId): turnId is string => Boolean(turnId)));
-        setTimeline((current) => {
-          const merged = historyChanged ? mergeHistorySnapshot(current, latestItems, latestTurnIds, { partial: true }) : current;
-          return inProgress
-            ? syncTimelineCompaction(merged, page.activityId || '', epochMillis(page.compactionStartedAt))
-            : clearPendingCompactions(merged);
-        });
-        schedule(inProgress || changed ? 1_500 : 6_000);
+        setFollowState(update.following ? 'following' : 'synced');
+        updateExecution(update.execution);
+        if (viewport.following && update.followBottom) viewport.forceBottom = true;
+        setTimeline(update.timeline);
+        schedule(update.following ? 1_500 : 6_000);
       } catch {
         if (disposed) return;
         setFollowState('error');

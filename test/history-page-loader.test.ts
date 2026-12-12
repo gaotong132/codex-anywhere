@@ -106,3 +106,15 @@ test('a newer summary turn keeps its running status when the parallel live snaps
   assert.equal(loaded.snapshot?.turns[0]?.status, 'inProgress');
   assert.equal(loaded.items.at(-1)?.text, 'next question');
 });
+
+test('an interrupted persisted turn takes precedence over an earlier in-progress tail read', async () => {
+  const current: HistoryPage = { ...summary, source: 'rolloutPage', activityId: 'native',
+    turns: [{ ...summary.turns[0], id: 'rollout:session:0:10', status: 'interrupted' }] };
+  const stale: HistoryPage = { ...live, source: 'rolloutTail', activityId: 'native', compactionStartedAt: 1700000000000,
+    turns: [{ ...live.turns[0], id: 'tail:session', status: 'inProgress' }] };
+  const read: BridgeRequest = async <T>(_action: string, payload: Record<string, unknown>) =>
+    (payload.mode === 'live' ? stale : current) as T;
+  const result = await loadHistoryPage(read, 'session', null, 6);
+  assert.equal(result.snapshot?.turns[0].status, 'interrupted');
+  assert.equal(result.snapshot?.compactionStartedAt, null);
+});

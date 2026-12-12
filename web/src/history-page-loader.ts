@@ -37,9 +37,10 @@ export async function loadHistoryPage(
   // summary back into a running task just because the live read finished first.
   const newest = page.turns[0];
   const liveId = snapshot.activityId || snapshot.turns[0]?.id;
-  const completed = newest?.id === liveId && /^(completed|failed)$/.test(newest.status || '')
+  const newestId = page.activityId || newest?.id;
+  const completed = newestId === liveId && /^(completed|failed|interrupted)$/.test(newest?.status || '')
     && snapshot.turns[0]?.status === 'inProgress';
-  const summaryHasNewerTurn = newest?.id !== liveId && page.turns.some((turn) => turn.id === liveId);
+  const summaryHasNewerTurn = newestId !== liveId && page.turns.some((turn) => turn.id === liveId);
   return {
     page, snapshot: summaryHasNewerTurn ? page
       : completed ? { ...snapshot, compactionStartedAt: null, turns: [{ ...snapshot.turns[0], status: newest.status }] } : snapshot,
