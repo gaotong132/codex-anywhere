@@ -9,9 +9,15 @@ const DOCUMENT_VERSION = 1;
 const MAX_STORED_SESSIONS = 1_000;
 const MAX_SETTING_LENGTH = 160;
 
+export type StoredModelSettings = RolloutModelSettings & {
+  // Desktop message preferences only. Older documents have no baseline.
+  desktopAtSave?: { model: string; reasoningEffort: string };
+  savedAt?: number;
+};
+
 type StoredDocument = {
   version: number;
-  sessions: Record<string, RolloutModelSettings>;
+  sessions: Record<string, StoredModelSettings>;
 };
 
 export function connectorSessionModelSettingsPath(
@@ -25,7 +31,7 @@ export function connectorSessionModelSettingsPath(
 }
 
 export function loadSessionModelSettings(filePath?: string | null) {
-  const settings = new Map<string, RolloutModelSettings>();
+  const settings = new Map<string, StoredModelSettings>();
   if (!filePath) return settings;
   try {
     const document = JSON.parse(readFileSync(resolve(filePath), 'utf8')) as Partial<StoredDocument>;
@@ -53,7 +59,7 @@ export function connectorDesktopMessageModelSettingsPath(
 
 export function saveSessionModelSettings(
   filePath: string | null | undefined,
-  settings: Map<string, RolloutModelSettings>,
+  settings: Map<string, StoredModelSettings>,
 ) {
   if (!filePath) return;
   const target = resolve(filePath);
@@ -81,14 +87,20 @@ function validThreadId(value: string) {
   return value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-function normalizeSettings(value: unknown): RolloutModelSettings | null {
+function normalizeSettings(value: unknown): StoredModelSettings | null {
   if (!value || typeof value !== 'object') return null;
-  const candidate = value as RolloutModelSettings;
+  const candidate = value as StoredModelSettings;
   const model = normalizeValue(candidate.model);
   const reasoningEffort = normalizeValue(candidate.reasoningEffort);
   const serviceTier = normalizeValue(candidate.serviceTier);
   if (!model || !reasoningEffort) return null;
-  return { model, reasoningEffort, ...(serviceTier ? { serviceTier } : {}) };
+  const baseline = candidate.desktopAtSave;
+  const settings: StoredModelSettings = { model, reasoningEffort, ...(serviceTier ? { serviceTier } : {}) };
+  if (baseline && typeof baseline.model === 'string' && typeof baseline.reasoningEffort === 'string') {
+    settings.desktopAtSave = { model: normalizeValue(baseline.model), reasoningEffort: normalizeValue(baseline.reasoningEffort) };
+  }
+  if (Number.isSafeInteger(candidate.savedAt) && candidate.savedAt! > 0) settings.savedAt = candidate.savedAt;
+  return settings;
 }
 
 function normalizeValue(value: unknown) {

@@ -16,7 +16,11 @@ const STATUS_ENRICHMENT_TIMEOUT_MS = 1_000;
 const TASK_SCOPED_TOOLS = new Set(['send_message_to_thread', 'set_thread_title', 'read_thread', 'set_thread_archived']);
 
 type JsonObject = Record<string, any>;
-type DesktopClientOptions = { timeoutMs?: number; messageModelSettingsPath?: string };
+type DesktopClientOptions = {
+  timeoutMs?: number;
+  messageModelSettingsPath?: string;
+  readMessageModel?: (threadId: string, checkLegacyChoice: boolean) => Promise<JsonObject>;
+};
 type DesktopMessage = {
   threadId: unknown;
   text: unknown;
@@ -36,19 +40,24 @@ export class CodexDesktopClient {
   private discovery: Promise<NativePipeClient> | null = null;
   private generation = 0;
   private messageQueues = new Map<string, Promise<unknown>>();
+  private readonly readMessageModel?: DesktopClientOptions['readMessageModel'];
   readonly userInput: DesktopUserInput;
   readonly controls: DesktopControls;
   readonly messageModels: DesktopMessageModels;
 
   constructor(options: DesktopClientOptions = {}) {
+    this.readMessageModel = options.readMessageModel;
     this.timeoutMs = Number.isFinite(options.timeoutMs)
       ? Math.max(1_000, Number(options.timeoutMs)) : DEFAULT_TIMEOUT_MS;
     this.client = null;
     this.userInput = new DesktopUserInput((threadId, timeoutMs) => this.openThread({ threadId }, timeoutMs), this.timeoutMs);
     this.controls = new DesktopControls(this.userInput, {
       available: () => this.legacyInputAvailable(),
-      read: async threadId => ({ ...await this.readThreadState({ threadId }), threadId,
-        turnId: null, canStop: false, approvals: [], model: '', reasoningEffort: '', serviceTier: '' }),
+      read: async threadId => {
+        const state = await this.readThreadState({ threadId });
+        return { ...state, threadId, turnId: null, canStop: false, approvals: [],
+          modelSource: 'appTools', model: state.model || '', reasoningEffort: state.reasoningEffort || '', serviceTier: '' };
+      },
     });
     this.messageModels = new DesktopMessageModels(async () => {
       if (await this.legacyInputAvailable()) throw new Error('desktop_model_settings_changed');
@@ -65,7 +74,7 @@ export class CodexDesktopClient {
     const targetThreadId = requireThreadId(threadId);
     const prompt = String(text || '').trim();
     if (!prompt) throw new Error('message_required');
-    const preference = this.messageModels.snapshot(targetThreadId);
+    const preference = this.messageModels.capture(targetThreadId);
     const input = { threadId: targetThreadId, text: prompt, requestId, ...(imagePath ? { imagePath } : {}),
       ...(imagePaths?.length ? { imagePaths: imagePaths.slice() } : {}),
       model: String(model || '').trim() || undefined, thinking: String(thinking || '').trim() || undefined };
@@ -87,10 +96,13 @@ export class CodexDesktopClient {
     }
   }
 
-  private async deliverMessage(input: Parameters<DesktopUserInput['send']>[0], preference?: { model: string; thinking: string }) {
+  private async deliverMessage(input: Parameters<DesktopUserInput['send']>[0], choice: ReturnType<DesktopMessageModels['capture']>) {
     if (await this.legacyInputAvailable()) return this.userInput.send(input);
-    // Capture the web choice at enqueue time; later picker changes must not
-    // alter an already submitted message. Legacy owners keep their own state.
+    // The PC may have changed while the browser was asleep or this message
+    // was queued. Recheck only an explicit override, before dispatch.
+    const current = choice && !input.model && this.readMessageModel
+      ? await this.readMessageModel(input.threadId, !choice.desktopAtSave) : {};
+    const preference = this.messageModels.resolve(input.threadId, choice, current);
     input = { ...input, model: input.model || preference?.model,
       thinking: input.thinking || (!input.model ? preference?.thinking : undefined) };
     const client = await this.getClient();
@@ -250,11 +262,16 @@ export class CodexDesktopClient {
     });
     if (result?.success !== true) throw new Error('desktop_thread_read_failed');
     const payload = parseToolPayload(result);
-    const status = payload?.thread?.status;
+    const thread = payload?.thread;
+    if (thread?.id != null && thread.id !== targetThreadId) throw new Error('desktop_thread_identity_mismatch');
+    const status = thread?.status;
     const activeFlags = Array.isArray(status?.activeFlags) ? status.activeFlags.map(String) : [];
     return {
       status: String(status?.type || status || 'unknown'),
       waitingOnApproval: activeFlags.includes('waitingOnApproval'),
+      ...(thread?.id === targetThreadId && typeof thread.model === 'string' && thread.model.trim()
+        ? { model: thread.model.trim(), reasoningEffort: typeof thread.reasoningEffort === 'string' ? thread.reasoningEffort.trim() : '' }
+        : {}),
     };
   }
 

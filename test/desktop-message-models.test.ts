@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DesktopMessageModels } from '../src/connector/desktop-message-models.js';
@@ -66,6 +66,57 @@ test('an empty native chat remains unknown until an explicit supported model is 
   const fast = await models.read('one', { ...current, serviceTier: 'priority', fastMode: true });
   assert.equal(fast.lastSavedFastMode, true);
   assert.equal(fast.fastMode, false, 'saved speed is informational on a send tool without a service tier field');
+});
+
+test('a later Desktop model or effort replaces a pending web choice across restarts', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anywhere-desktop-model-sync-'));
+  t.after(() => rm(directory, { recursive: true }));
+  const path = join(directory, 'settings.json');
+  const first = new DesktopMessageModels(fields, path);
+  for (const id of ['model', 'effort', 'pending']) await first.update(id, draft, current);
+  const restored = new DesktopMessageModels(fields, path);
+  assert.equal((await restored.read('model', current)).model, 'astra');
+  assert.equal((await restored.read('model', { ...current, model: '', reasoningEffort: '' })).hasOverride, true);
+  const changed = await restored.read('model', { ...current, model: 'new-pc-model' });
+  assert.equal(changed.model, 'new-pc-model');
+  assert.equal(changed.hasOverride, false);
+  assert.equal((await restored.read('effort', { ...current, reasoningEffort: '' })).hasOverride, true);
+  const effort = await restored.read('effort', { ...current, reasoningEffort: 'low' });
+  assert.equal(effort.model, current.model);
+  assert.equal(effort.reasoningEffort, 'low');
+  assert.equal(effort.hasOverride, false);
+  const reopened = new DesktopMessageModels(fields, path);
+  assert.equal(reopened.snapshot('model'), undefined);
+  assert.equal(reopened.snapshot('effort'), undefined);
+  assert.deepEqual(reopened.snapshot('pending'), { model: 'astra', thinking: 'low' });
+});
+
+test('legacy preferences need evidence of a newer Desktop selection, independent of writes to other chats', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anywhere-legacy-model-'));
+  t.after(() => rm(directory, { recursive: true }));
+  const path = join(directory, 'settings.json');
+  saveSessionModelSettings(path, new Map([['old', draft], ['other', draft]]));
+  const written = Math.ceil((await stat(path)).mtimeMs);
+  const first = new DesktopMessageModels(fields, path);
+  assert.equal((await first.read('old', current)).hasOverride, true);
+  assert.equal((await first.read('other', { ...current, modelAppliedAt: written - 1 })).hasOverride, true);
+  await first.update('fresh', draft, current);
+  const restored = new DesktopMessageModels(fields, path);
+  const newer = await restored.read('old', { ...current, modelAppliedAt: written + 1 });
+  assert.equal(newer.model, 'native');
+  assert.equal(newer.hasOverride, false);
+  assert.ok(restored.snapshot('other'));
+  assert.ok(restored.snapshot('fresh'));
+});
+
+test('late Desktop observations cannot clear a newer choice on the same thread', async () => {
+  const models = new DesktopMessageModels(fields);
+  await models.update('one', draft, current);
+  const earlier = models.capture('one');
+  await models.update('one', { ...draft, reasoningEffort: 'high' }, current);
+  const state = await models.read('one', { ...current, model: 'changed' }, earlier);
+  assert.equal(state.hasOverride, true);
+  assert.deepEqual(models.snapshot('one'), { model: 'astra', thinking: 'high' });
 });
 
 test('failed persistence or changed tool contracts do not report a saved selection', async () => {

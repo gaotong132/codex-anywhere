@@ -250,9 +250,12 @@ another transport. Desktop may retain its source-context wrapper for app-tool in
 
 Messaging, native images and interactive controls are separate capabilities. When the owner/follower
 control interface is absent, the model picker negotiates the public send tool's model/thinking fields
-and advertised effort enum. Explicit per-chat choices apply to subsequent Web messages delivered by
-Desktop and survive connector restarts. “Follow computer” clears the override; simply reading
-a chat never creates one. These preferences are stored separately from historical app-server settings
+and advertised effort enum. Web follows the computer by default. A saved Web choice applies to the
+next message and survives connector restarts. When Desktop records a change to the same chat's model
+or reasoning effort, Web resumes following it. You can also select **Follow computer** at any time.
+Status checks detect changes and the connector rechecks saved choices before sending. Older choices
+without a Desktop baseline need a confirmed newer model record before automatic removal.
+Reading a chat never creates an override. These preferences are stored separately from historical app-server settings
 in `<connector-model-settings-path>.desktop-messages.json` (or `BRIDGE_DESKTOP_MESSAGE_MODEL_SETTINGS_FILE`).
 Saving does not update or resume a native thread. Fast remains computer-managed on this route. The
 picker labels a Fast tier found in recent saved settings as historical.

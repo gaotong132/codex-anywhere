@@ -208,14 +208,14 @@ export function ModelConfigControl({
             '模型列表暂不可用，请重试读取。已保存的选择仍会保留。',
             'The model list is unavailable. Retry loading; your saved choice is preserved.',
           )}</p>}
-          {config.appliesOnSend && <p className="model-config-hint" role="status">{t(
-            config.lastSavedFastMode
-              ? '模型与思考强度将在发送下一条消息时生效。上次记录为快速模式，可在电脑端调整。'
-              : '模型与思考强度将在发送下一条消息时生效。快速模式请在电脑端设置。',
-            config.lastSavedFastMode
-              ? 'Model and reasoning effort apply to your next message. The last saved speed was Fast. Adjust it on your computer.'
-              : 'Model and reasoning effort apply to your next message. Set fast mode on your computer.',
-          )}</p>}
+          {config.appliesOnSend && <p className="model-config-hint" role="status">
+            {config.hasOverride
+              ? t('下一条消息使用网页选择。电脑端更改模型或思考强度后，将自动跟随。', 'Your next message uses the Web selection. Changing the model or effort on your computer restores sync.')
+              : t('正在跟随电脑端。保存后，下一条消息使用网页选择。', 'Following your computer. Save to choose settings for your next message.')}
+            {' '}{config.lastSavedFastMode
+              ? t('上次记录为快速模式，可在电脑端调整。', 'The last saved speed was Fast. Adjust it on your computer.')
+              : t('快速模式请在电脑端设置。', 'Set fast mode on your computer.')}
+          </p>}
           {disabled && <p className="model-config-hint">{t(
             '当前正在执行，可预选并在结束后保存',
             'Preselect now and save after the task finishes',

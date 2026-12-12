@@ -54,6 +54,7 @@ const codex = new CodexAppServer({
 });
 const desktop = mode === 'desktop' ? new CodexDesktopClient({
   messageModelSettingsPath: connectorDesktopMessageModelSettingsPath(deviceId),
+  readMessageModel: (threadId, checkLegacyChoice) => codex.readStoredModelConfig(threadId, [], { allowUnknownModel: true, checkLegacyChoice }),
 }) : null;
 const downloads = new DownloadManager({
   allowedRoots: [...allowedRoots, generatedImagesDirectory(), visualizationsDirectory(), UPLOAD_DIRECTORY],

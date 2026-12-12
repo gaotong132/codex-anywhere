@@ -32,7 +32,8 @@ type CodexGateway = {
   listSessionTurns(threadId: string, options: Payload): Promise<any>;
   readTurnDiff(threadId: string, turnId: string): Promise<any>;
   readModelConfig(threadId: string): Promise<any>;
-  readStoredModelConfig?(threadId: string, catalog: any[] | Promise<any[]>, options?: { allowUnknownModel?: boolean }): Promise<any>;
+  readStoredModelConfig?(threadId: string, catalog: any[] | Promise<any[]>,
+    options?: { allowUnknownModel?: boolean; checkLegacyChoice?: boolean }): Promise<any>;
   readStoredPermissionConfig?(threadId: string, options?: { readOnly?: boolean }): Promise<any>;
   updateStoredPermissionConfig?(threadId: string, value: any): Promise<any>;
   listModels?(options?: { allowStale?: boolean }): Promise<any[]>;
@@ -51,7 +52,7 @@ type CodexGateway = {
   needsDesktopPermissionRecovery(threadId: string): Promise<boolean>;
 };
 type DesktopGateway = {
-  messageModels?: Pick<DesktopMessageModels, 'read' | 'update' | 'reset'>;
+  messageModels?: Pick<DesktopMessageModels, 'read' | 'update' | 'reset' | 'capture'>;
   controls?: Pick<DesktopControls, 'read' | 'modelConfig' | 'updateModel' | 'stop' | 'respond'>
     & Partial<Pick<DesktopControls, 'permissions' | 'updatePermissions' | 'editMessage'>>;
   getCapabilities?(): Promise<{ available: boolean; tools: string[]; inputAvailable?: boolean;
@@ -277,14 +278,16 @@ async function dispatchAction({
       if (!desktop?.controls || !codex.listModels) throw new Error('desktop_input_unsupported');
       const threadId = String(payload.threadId || '');
       const catalog = headerModelCatalog(codex);
+      const choice = desktop.messageModels?.capture(threadId);
       try { return await desktop.controls.modelConfig(threadId, catalog); }
       catch (error) {
         if (!codex.readStoredModelConfig) throw error;
         const config = await measureOperation('model.persisted', () => codex.readStoredModelConfig!(threadId, catalog, {
           allowUnknownModel: (error as Error).message === 'desktop_controls_unsupported' && Boolean(desktop.messageModels),
+          checkLegacyChoice: Boolean(choice && !choice.desktopAtSave),
         }));
         if ((error as Error).message === 'desktop_controls_unsupported' && desktop.messageModels) {
-          try { return await desktop.messageModels.read(threadId, config); }
+          try { return await desktop.messageModels.read(threadId, config, choice); }
           catch (modelError) { if ((modelError as Error).message !== 'desktop_controls_unsupported') throw modelError; }
         }
         return (error as Error).message === 'desktop_controls_unsupported'
