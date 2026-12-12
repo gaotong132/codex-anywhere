@@ -8,8 +8,8 @@ const inputSchema = { type: 'object', properties: {
   model: { type: 'string' }, thinking: { type: 'string' },
 }, required: ['threadId', 'prompt'], additionalProperties: false };
 
-function fixture() {
-  const desktop = new CodexDesktopClient();
+function fixture(options: ConstructorParameters<typeof CodexDesktopClient>[0] = {}) {
+  const desktop = new CodexDesktopClient(options);
   desktop.legacyInputAvailable = async () => false;
   const calls: any[] = [];
   const client = { tools: new Set(['send_message_to_thread', 'read_thread']),
@@ -30,6 +30,46 @@ function fixture() {
 const message = { threadId: 'selected-thread', text: 'Actual user input', requestId: 'request-1' };
 const modelConfig = { model: 'native', reasoningEffort: 'high', models: [{ model: 'astra',
   supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }] };
+
+test('a Desktop switch while Web sleeps is checked before sending, even without a header refresh', async () => {
+  let native = modelConfig;
+  const checks: string[] = [];
+  const { desktop, calls } = fixture({ readMessageModel: async id => { checks.push(id); return native; } });
+  try {
+    await desktop.messageModels.update(message.threadId, { model: 'astra', reasoningEffort: 'low', fastMode: false }, native);
+    await desktop.sendMessage(message);
+    assert.equal(calls[0].arguments.model, 'astra');
+    assert.equal(calls[0].arguments.thinking, 'low');
+    native = { ...native, model: 'new-pc-model' };
+    await desktop.sendMessage({ ...message, requestId: 'after-switch' });
+    assert.equal(calls[1].arguments.model, undefined);
+    assert.equal(calls[1].arguments.thinking, undefined);
+    assert.equal(desktop.messageModels.snapshot(message.threadId), undefined);
+    await desktop.sendMessage({ ...message, requestId: 'following' });
+    assert.deepEqual(checks, [message.threadId, message.threadId]);
+    assert.equal(calls.length, 3);
+  } finally { desktop.close(); }
+});
+
+test('only the selected Desktop metadata can supply a status model, without owner controls', async () => {
+  const { desktop, client } = fixture();
+  try {
+    let id = message.threadId;
+    client.request = async (_method, params) => {
+      assert.equal(params.arguments.includeTurns, false);
+      return { success: true, contentItems: [{ text: JSON.stringify({ thread: {
+        id, model: 'new-pc-model', reasoningEffort: 'max', status: { type: 'idle' },
+      } }) }] };
+    };
+    const state = await desktop.controls.read(message.threadId);
+    assert.equal(state.model, 'new-pc-model');
+    assert.equal(state.reasoningEffort, 'max');
+    assert.equal(state.canStop, false);
+    assert.equal(state.serviceTier, '');
+    id = 'other-thread';
+    await assert.rejects(desktop.controls.read(message.threadId), /desktop_thread_identity_mismatch/);
+  } finally { desktop.close(); }
+});
 
 test('web model choices apply only to later new-transport sends and never mutate a native owner', async () => {
   const { desktop, calls } = fixture();

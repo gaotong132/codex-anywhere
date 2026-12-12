@@ -125,6 +125,45 @@ test('an older in-flight model read cannot overwrite a newly saved preference', 
   assert.equal(harness.state().modelConfigLoading, false);
 });
 
+test('app tools model and effort changes refresh the active header once without granting owner controls', async t => {
+  let reads = 0;
+  let config = { ...readConfig, source: 'message', appliesOnSend: true, hasOverride: true, fastModeSupported: false };
+  const request = (async (action: string) => {
+    if (action === 'session.model-config.read') { reads++; return { ...config }; }
+    return { capabilities: {} };
+  }) as BridgeRequest;
+  const harness = await configurationHarness(t, request);
+  await harness.render();
+  const state = { modelSource: 'appTools', threadId: 'one', model: 'pc', reasoningEffort: 'high', status: 'idle' };
+  await harness.render({ desktopState: { ...state, threadId: 'other' } });
+  assert.equal(reads, 1);
+  await harness.render({ desktopState: state });
+  assert.equal(harness.state().modelConfig?.model, 'astra', 'unchanged PC keeps the pending selection');
+  const afterFirst = reads;
+  await harness.render({ desktopState: { ...state, status: 'active' } });
+  assert.equal(reads, afterFirst);
+  config = { ...config, hasOverride: false, model: 'new-pc' };
+  await harness.render({ desktopState: { ...state, model: 'new-pc' } });
+  assert.equal(reads, afterFirst + 1);
+  assert.equal(harness.state().modelConfig?.model, 'new-pc');
+  config = { ...config, reasoningEffort: 'max' };
+  await harness.render({ desktopState: { ...state, model: 'new-pc', reasoningEffort: 'max' } });
+  assert.equal(reads, afterFirst + 2);
+  assert.equal(harness.state().modelConfig?.reasoningEffort, 'max');
+  assert.equal(harness.state().modelConfig?.fastModeSupported, false);
+  assert.equal(harness.state().modelConfig?.source, 'message');
+});
+
+test('app tools metadata alone cannot turn a saved read-only snapshot into an owner setting', async t => {
+  const request = (async (action: string) => action === 'session.model-config.read'
+    ? { ...readConfig, source: 'persisted', readOnly: true } : { capabilities: {} }) as BridgeRequest;
+  const harness = await configurationHarness(t, request);
+  await harness.render({ desktopState: { modelSource: 'appTools', status: 'idle', threadId: 'one',
+    model: 'astra', reasoningEffort: 'high' } });
+  assert.equal(harness.state().modelConfig?.source, 'persisted');
+  assert.equal(harness.state().modelConfig?.readOnly, true);
+});
+
 test('message model picker explains send timing, disables unsupported Fast and exposes follow-computer reset', async () => {
   const keys = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'] as const;
   const saved = keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);

@@ -94,6 +94,29 @@ test('malformed persisted session settings fall back safely', async () => {
   }
 });
 
+test('legacy choice checks find the matching Desktop settings behind a large tool result, without guessing from activity', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anywhere-model-observation-'));
+  t.after(() => rm(directory, { recursive: true }));
+  const path = join(directory, 'rollout.jsonl');
+  const timestamp = '2026-12-01T02:03:04.500Z';
+  const row = JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'thread_settings_applied',
+    thread_settings: { model: 'new', reasoning_effort: 'high', service_tier: 'priority' } } });
+  await writeFile(path, row + '\n' + JSON.stringify({ output: 'x'.repeat(2 * 1024 * 1024) }) + '\n{"timestamp":');
+  const app = new CodexAppServer();
+  app.ensureStarted = async () => {};
+  const thread = { id: 'selected', path, model: 'new', reasoningEffort: 'high', updatedAt: Date.now() };
+  app.rpcRaw = async () => ({ thread });
+  const read = () => app.readStoredModelConfig(thread.id, [], { allowUnknownModel: true, checkLegacyChoice: true });
+  assert.equal((await read()).modelAppliedAt, Date.parse(timestamp));
+  assert.equal((await read()).serviceTier, null, 'Fast uses the normal lightweight header budget');
+  assert.equal((await app.readStoredModelConfig(thread.id, [])).modelAppliedAt, undefined);
+  thread.reasoningEffort = 'low';
+  assert.equal((await read()).modelAppliedAt, undefined);
+  thread.model = 'other';
+  thread.reasoningEffort = 'high';
+  assert.equal((await read()).modelAppliedAt, undefined);
+});
+
 test('Desktop model overrides survive a connector restart before the next turn', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'codex-anywhere-model-restart-'));
   const filePath = join(directory, 'settings.json');

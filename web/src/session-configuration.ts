@@ -36,6 +36,8 @@ export function useSessionConfiguration({
   const [modelLoadingKey, setModelLoadingKey] = useState<string | null>(null);
   const [modelReadAttempt, setModelReadAttempt] = useState(0);
   const modelRequestRef = useRef(0);
+  const modelWriteRef = useRef<string | null>(null);
+  const lastDesktopModelRef = useRef('');
   const refreshModelConfig = useCallback(() => setModelReadAttempt(value => value + 1), []);
   const [connectorState, setConnectorState] = useState<KeyedValue<ConnectorStatus | null> | null>(null);
   const [permissionState, setPermissionState] = useState<KeyedValue<SessionPermissionConfig | null> | null>(null);
@@ -179,9 +181,9 @@ export function useSessionConfiguration({
           { timeoutMs: 12_000, signal: abort.signal });
         if (!isLatest()) return;
         const native = desktopStateRef.current;
-        // A native snapshot can arrive before the catalog response. Do not
-        // downgrade an already recovered header until the next 15-second poll.
-        const recovered = !config.appliesOnSend && config.readOnly && config.models.length && native?.threadId === threadId
+        // Only an owner snapshot can confirm writable native controls.
+        const recovered = native?.modelSource !== 'appTools' && !config.appliesOnSend
+          && config.readOnly && config.models.length && native?.threadId === threadId
           && native.status !== 'unknown' && native.model === config.model && native.reasoningEffort === config.reasoningEffort;
         const tier = native?.serviceTier || 'default';
         const option = config.models.find(model => model.model === config.model)?.serviceTiers.find(value => value.id === tier);
@@ -196,7 +198,7 @@ export function useSessionConfiguration({
         setModelState(previous => previous?.key === targetKey ? previous : { key: targetKey, value: null });
       } finally {
         if (isLatest()) {
-          if (retry) retryTimer = setTimeout(() => { void read(1); }, 800);
+          if (retry) retryTimer = setTimeout(() => { if (isLatest()) void read(1); }, 800);
           else setModelLoadingKey(null);
         }
       }
@@ -205,33 +207,45 @@ export function useSessionConfiguration({
     return () => { disposed = true; clearTimeout(retryTimer); abort.abort(); };
   }, [online, request, selectionKey, threadId, modelReadAttempt, recoveryKey]);
 
-  const saveModelConfig = useCallback(async (draft: ModelConfigDraft) => {
+  const writeModelConfig = useCallback(async (draft?: ModelConfigDraft) => {
     const targetKey = selectionKeyRef.current;
     if (!threadId) throw new Error('thread_id_required');
     const requestNumber = ++modelRequestRef.current;
-    const config = await request<SessionModelConfig>('session.model-config.update', {
-      threadId,
-      ...draft,
-    });
-    if (selectionKeyRef.current === targetKey && modelRequestRef.current === requestNumber) {
-      setModelState({ key: targetKey, value: config });
-      setModelLoadingKey(null);
+    modelWriteRef.current = targetKey;
+    try {
+      const config = await request<SessionModelConfig>(
+        draft ? 'session.model-config.update' : 'session.model-config.reset', { threadId, ...draft },
+      );
+      if (selectionKeyRef.current === targetKey && modelRequestRef.current === requestNumber) {
+        setModelState({ key: targetKey, value: config });
+      }
+    } finally {
+      if (modelRequestRef.current === requestNumber) setModelLoadingKey(null);
+      if (modelWriteRef.current === targetKey) modelWriteRef.current = null;
     }
   }, [request, threadId]);
+  const resetModelConfig = useCallback(() => writeModelConfig(), [writeModelConfig]);
 
-  const resetModelConfig = useCallback(async () => {
-    const targetKey = selectionKeyRef.current;
-    if (!threadId) throw new Error('thread_id_required');
-    const requestNumber = ++modelRequestRef.current;
-    const config = await request<SessionModelConfig>('session.model-config.reset', { threadId });
-    if (selectionKeyRef.current === targetKey && modelRequestRef.current === requestNumber) {
-      setModelState({ key: targetKey, value: config });
-      setModelLoadingKey(null);
+  // App tools report the PC selection through the existing status poll. Use
+  // changes to recheck any pending web choice, never to grant owner controls.
+  useEffect(() => {
+    if (!online || desktopState?.modelSource !== 'appTools' || desktopState.threadId !== threadId
+      || !desktopState.model || desktopState.status === 'unknown') {
+      lastDesktopModelRef.current = '';
+      return;
     }
-  }, [request, threadId]);
+    if (modelLoadingKey === selectionKey || modelWriteRef.current === selectionKey) return;
+    const fingerprint = JSON.stringify([selectionKey, desktopState.model, desktopState.reasoningEffort]);
+    if (lastDesktopModelRef.current === fingerprint) return;
+    lastDesktopModelRef.current = fingerprint;
+    if (modelConfig?.model !== desktopState.model || modelConfig.hasOverride
+      || (desktopState.reasoningEffort && desktopState.reasoningEffort !== modelConfig.reasoningEffort)) {
+      refreshModelConfig();
+    }
+  }, [online, desktopState, threadId, selectionKey, modelConfig, modelLoadingKey, refreshModelConfig]);
 
   useEffect(() => {
-    if (!desktopState?.model || desktopState.threadId !== threadId) return;
+    if (!desktopState?.model || desktopState.threadId !== threadId || desktopState.modelSource === 'appTools') return;
     setModelState(previous => {
       if (previous?.key === selectionKey && previous.value?.appliesOnSend) return previous;
       if (previous?.key !== selectionKey || !previous.value) return { key: selectionKey, value: {
@@ -258,7 +272,7 @@ export function useSessionConfiguration({
     permissionConfigLoading,
     refreshPermissionConfig,
     openPermissionSettingsOnDesktop,
-    saveModelConfig,
+    saveModelConfig: writeModelConfig,
     resetModelConfig,
     savePermissionMode,
   };

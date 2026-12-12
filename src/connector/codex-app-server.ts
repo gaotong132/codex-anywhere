@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { AppServerRpc } from './app-server-rpc.js';
 import { InFlightReads } from './inflight-reads.js';
+import { readDesktopModelObservation } from './rollout-settings.js';
 import { CompactionProgressReader } from './compaction-progress.js';
 import {
   readRolloutContextUsage,
@@ -567,7 +568,8 @@ export class CodexAppServer extends EventEmitter {
     }
   }
 
-  async readStoredModelConfig(threadId: string, catalog: ModelOption[] | Promise<ModelOption[]>, options: { allowUnknownModel?: boolean } = {}) {
+  async readStoredModelConfig(threadId: string, catalog: ModelOption[] | Promise<ModelOption[]>,
+    options: { allowUnknownModel?: boolean; checkLegacyChoice?: boolean } = {}) {
     const id = threadId.trim();
     if (!id) throw new Error('thread_id_required');
     await this.ensureStarted();
@@ -583,10 +585,14 @@ export class CodexAppServer extends EventEmitter {
     }
     // thread/read omits the tier on some releases. A bounded rollout read
     // can report the last saved value without loading the Desktop thread.
-    const settings = thread.model && typeof thread.path === 'string' && thread.path
-      ? await readRolloutModelSettings(thread.path, 1024 * 1024).catch(() => null) : null;
+    const path = thread.model && typeof thread.path === 'string' && thread.path;
+    const settings = path ? await readRolloutModelSettings(path, 1024 * 1024).catch(() => null) : null;
     const serviceTier = settings?.model === thread.model ? settings?.serviceTier || null : null;
+    const observation = path && options.checkLegacyChoice
+      ? await readDesktopModelObservation(path).catch(() => null) : null;
+    const matched = observation?.model === thread.model && observation?.reasoningEffort === thread.reasoningEffort;
     return { model: thread.model || '', reasoningEffort: thread.reasoningEffort ?? '',
+      ...(matched && observation?.appliedAt ? { modelAppliedAt: observation.appliedAt } : {}),
       serviceTier, fastMode: isFastServiceTier(serviceTier, models, thread.model),
       readOnly: true, source: 'persisted' as const, models };
   }

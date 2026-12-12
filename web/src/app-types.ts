@@ -85,6 +85,7 @@ export type Approval = {
 };
 export type OwnedTurn = { threadId: string; turnId: string; state: 'starting' | 'running' | 'cancelling' };
 export type NativeDesktopState = { threadId: string; status: string; turnId: string | null; canStop: boolean;
+  modelSource?: 'appTools';
   waitingOnApproval?: boolean; approvals?: Approval[]; model?: string; reasoningEffort?: string; serviceTier?: string };
 export type PendingApprovals = { approvals: Approval[]; externalApproval?: Approval;
   desktopState?: { status: string; waitingOnApproval: boolean } & Partial<NativeDesktopState>; desktopStatusUnavailable?: boolean; activeTurn?: OwnedTurn | null };

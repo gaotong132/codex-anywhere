@@ -106,6 +106,27 @@ export async function readRolloutModelSettings(filePath: string, maxBytes?: numb
   }
 }
 
+// Legacy web choices have no Desktop baseline. Only an actual model record
+// can supersede them. Thread activity timestamps also change on rename.
+export async function readDesktopModelObservation(filePath: string) {
+  const handle = await open(filePath, 'r');
+  try {
+    const end = (await handle.stat()).size;
+    const floor = Math.max(0, end - 16 * 1024 * 1024);
+    for (let cursor = end; cursor > floor;) {
+      const start = Math.max(floor, cursor - SETTINGS_CHUNK_BYTES);
+      const { rows } = await readCompleteRows(handle, start, Math.min(end, cursor + SETTINGS_OVERLAP_BYTES), start > 0);
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const settings = modelSettingsFromRow(rows[i]);
+        if (!settings?.model) continue;
+        const appliedAt = Date.parse(rows[i].timestamp);
+        return Number.isFinite(appliedAt) ? { ...settings, appliedAt } : undefined;
+      }
+      cursor = start;
+    }
+  } finally { await handle.close(); }
+}
+
 export async function findLatestModelSettingsBefore(
   handle: FileHandle, endOffset: number, earliestOffset = 0,
 ): Promise<RolloutModelSettings> {
