@@ -61,3 +61,21 @@ test('empty-range scans stop at a byte budget and their cursor continues backwar
   assert.match(text(next), /Before a very large internal record/);
   assert.equal(next.nextCursor, null);
 });
+
+test('an older page ending its scan inside a message leaves that complete row for the next page', async t => {
+  const filePath = await fixture(t);
+  const latest = message('newest paragraph');
+  const tool = (output: string) => row('response_item', { type: 'function_call_output', output });
+  // Leave the 16 MiB floor 50 bytes before the end of a short, visible row.
+  const padding = 'x'.repeat(16 * 1024 * 1024 - Buffer.byteLength(tool('') + latest) - 50);
+  const earlier = message('oldest paragraph') + message('跨页的内容必须完整保留');
+  const data = earlier + tool(padding) + latest;
+  await writeFile(filePath, data);
+  const options = { filePath, threadId: 'boundary', paged: true };
+  const first = await readRolloutTail({ ...options, cursor: `rollout:v1:${Buffer.byteLength(data)}` });
+  assert.equal(text(first), 'newest paragraph');
+  assert.ok(first.nextCursor);
+  const second = await readRolloutTail({ ...options, cursor: first.nextCursor });
+  assert.equal(text(second), 'oldest paragraph\n跨页的内容必须完整保留');
+  assert.equal(second.nextCursor, null);
+});

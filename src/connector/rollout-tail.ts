@@ -459,6 +459,9 @@ async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: numb
     newestParsedOffset ??= window.parsedOffset;
     chunks.push(window.rows);
     firstCompleteOffset = window.firstCompleteOffset;
+    // A short read at the scan floor can contain only the end of a normal
+    // row. Keep its end as the cursor so the next page can read it in full.
+    if (start > 0 && cursor - start < chunkBytes && firstCompleteOffset === cursor && !window.recoveredLeadingRow) break;
     // A recovered image belongs to the partial row before firstCompleteOffset.
     // Consume its suffix too, otherwise the next page emits the same image again.
     const next = window.recoveredLeadingRow ? start
