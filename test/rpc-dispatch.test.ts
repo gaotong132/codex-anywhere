@@ -28,3 +28,28 @@ test('a socket that closes during send does not throw from relay routing or hear
   assert.equal(safeSend(socket, { type: 'presence' }), false);
   assert.equal(safeSend(undefined, { type: 'presence' }), false);
 });
+
+test('a failed write, timeout and runtime exit each settle only their own outstanding RPCs', async () => {
+  const codex = new CodexAppServer();
+  const ids: number[] = [];
+  codex.writeRpc = message => {
+    ids.push(message.id);
+    if (message.method === 'broken') throw new Error('write failed');
+  };
+  const first = codex.rpcRaw('first');
+  await assert.rejects(codex.rpcRaw('broken'), /write failed/);
+  const timeout = codex.rpcRaw('slow', {}, 5);
+  const keepAlive = setTimeout(() => {}, 500);
+  try { await assert.rejects(timeout, /RPC timeout: slow/); }
+  finally { clearTimeout(keepAlive); }
+  codex.handleLine(JSON.stringify({ id: ids[2], result: 'late reply' }));
+  assert.equal(codex.pending.size, 1);
+  codex.child = {} as any;
+  codex.handleExit(new Error('lost runtime'));
+  await assert.rejects(first, /lost runtime/);
+  assert.equal(codex.pending.size, 0);
+  const next = codex.rpcRaw('new');
+  codex.handleLine(JSON.stringify({ id: ids[0], result: 'stale' }));
+  codex.handleLine(JSON.stringify({ id: ids[3], result: false }));
+  assert.equal(await next, false);
+});

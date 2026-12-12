@@ -1,5 +1,14 @@
+import { InFlightReads } from './inflight-reads.js';
 import { open } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { readFileRange } from './bounded-file.js';
+import {
+  parseRow, readCacheTail, readCompleteRows, recoverGeneratedImageRows, rolloutIdentity, rolloutSignature,
+  type CompleteRows, type RolloutRow,
+} from './rollout-file.js';
+import { findLatestModelSettingsBefore, modelSettingsFromRow, type RolloutModelSettings } from './rollout-settings.js';
+export {
+  readRolloutPermissionMode, readRolloutPermissionSnapshot, readRolloutModelSettings, type RolloutModelSettings,
+} from './rollout-settings.js';
 import { imageAttachmentFields, userImageAttachments, type UserImageAttachment } from '../shared/user-image.js';
 import type { FileHandle } from 'node:fs/promises';
 import {
@@ -9,7 +18,6 @@ import type { MessageContext } from '../shared/message-content.js';
 import { summarizeToolActivity } from '../shared/activity-detail.js';
 import type { ContextCompaction, ContextUsage } from '../shared/context-compaction.js';
 import type { TimelineNotice, ToolSummaryNotice } from '../shared/timeline-notice.js';
-import type { PermissionMode } from '../shared/permission-mode.js';
 import { publicError } from '../shared/protocol.js';
 import { asyncQuestionsFromCall, type AsyncQuestion, type QuestionReply } from '../shared/async-questions.js';
 export { readRolloutQuestionReplies } from './question-reply-index.js';
@@ -53,7 +61,6 @@ type FileProgressEvent =
   | { kind: 'reset' }
   | { kind: 'replace'; files: TurnFileProgress }
   | { kind: 'patch'; files: TurnFileProgress; paths: string[] };
-type RolloutRow = Record<string, any>;
 type RolloutItem = {
   type: string;
   questions?: AsyncQuestion[];
@@ -81,87 +88,6 @@ type RolloutOptions = {
   cursor?: string | null;
   paged?: boolean;
 };
-export type RolloutModelSettings = {
-  model?: string;
-  reasoningEffort?: string;
-  serviceTier?: string;
-};
-
-export async function readRolloutPermissionMode(filePath: string): Promise<PermissionMode | undefined> {
-  const handle = await open(filePath, 'r');
-  try {
-    return await findLatestPermissionModeBefore(handle, (await handle.stat()).size);
-  } finally {
-    await handle.close();
-  }
-}
-
-// Cold Desktop tasks have no native owner. Read only a bounded tail, never
-// infer a default or scan an entire conversation to fill a header badge.
-export async function readRolloutPermissionSnapshot(filePath: string) {
-  const handle = await open(filePath, 'r');
-  try {
-    const end = (await handle.stat()).size;
-    const start = Math.max(0, end - 1024 * 1024);
-    const { rows } = await readCompleteRows(handle, start, end, start > 0);
-    for (let index = rows.length - 1; index >= 0; index--) {
-      const row = rows[index];
-      const settings = row.type === 'turn_context' ? row.payload
-        : row.payload?.type === 'thread_settings_applied' ? row.payload.thread_settings : null;
-      if (!settings) continue;
-      let sandbox = settings.sandbox_policy || settings.sandboxPolicy;
-      // Newer settings events omit the legacy sandbox. Reuse its projection
-      // only when the persisted permission profile is exactly the same.
-      if (!sandbox && settings.permission_profile) {
-        const profileKey = JSON.stringify(settings.permission_profile);
-        for (let previous = index - 1; previous >= 0; previous--) {
-          const context = rows[previous].type === 'turn_context' ? rows[previous].payload : null;
-          if (context?.sandbox_policy && JSON.stringify(context.permission_profile) === profileKey) {
-            sandbox = context.sandbox_policy; break;
-          }
-        }
-        if (!sandbox && settings.permission_profile.type === 'disabled') sandbox = { type: 'danger-full-access' };
-          // Settings-only updates can omit the legacy sandbox projection.
-          const profile = settings.permission_profile;
-          const entries = profile.file_system?.entries;
-          if (!sandbox && profile.type === 'managed' && profile.file_system?.type === 'restricted'
-            && Array.isArray(entries) && typeof settings.cwd === 'string'
-            && entries.some((entry: any) => entry.access === 'write' && entry.path?.type === 'path' && entry.path.path === settings.cwd)
-            && !entries.some((entry: any) => entry.access === 'write' && entry.path?.type === 'special' && entry.path.value?.kind === 'root')) {
-            sandbox = { type: 'workspace-write', network_access: profile.network === 'enabled' };
-          }
-      }
-      const approval = settings.approval_policy ?? settings.approvalPolicy;
-      const reviewer = settings.approvals_reviewer ?? settings.approvalsReviewer;
-      if (!sandbox && approval == null && reviewer == null && !settings.permission_profile && !settings.activePermissionProfile) continue;
-      const type = sandbox?.type;
-      const profile = settings.permission_profile?.type;
-        const activeProfile = settings.active_permission_profile ?? settings.activePermissionProfile;
-        const profileId = activeProfile?.id;
-      const builtin = (!profile || ['disabled', 'managed'].includes(profile))
-        && (!profileId || [':workspace', ':danger-full-access', ':read-only'].includes(profileId));
-      let mode: PermissionMode | 'custom' = 'custom';
-      if (builtin && approval === 'never' && reviewer === 'user'
-        && ['danger-full-access', 'dangerFullAccess'].includes(type)) mode = 'full';
-      if (builtin && approval === 'on-request' && ['workspace-write', 'workspaceWrite'].includes(type)) {
-        if (reviewer === 'user') mode = 'ask';
-        if (reviewer === 'auto_review') mode = 'auto';
-      }
-        const persistedProfile = settings.permission_profile;
-        const entries = persistedProfile?.file_system?.entries;
-        // Resume deduplicates workspace roots and adds a built-in profile ID.
-        // Compare permissions, not those normalization details or model settings.
-        const normalizedProfile = Array.isArray(entries) ? { ...persistedProfile,
-          file_system: { ...persistedProfile.file_system, entries: [...new Set(entries.map((entry: unknown) => JSON.stringify(entry)))].sort() } } : persistedProfile;
-        const token = { approval, reviewer, cwd: settings.cwd,
-          permissions: normalizedProfile ?? sandbox, profile: builtin ? null : activeProfile };
-        return { mode, settingsToken: 'persisted:' + createHash('sha256').update(JSON.stringify(token)).digest('hex'),
-          networkAccess: ['danger-full-access', 'dangerFullAccess'].includes(type)
-        || (sandbox?.network_access ?? sandbox?.networkAccess) === true };
-    }
-    throw new Error('desktop_permissions_unavailable');
-  } finally { await handle.close(); }
-}
 type ToolSummaryState = Omit<ToolSummaryNotice, 'kind' | 'total'> & {
   callIds: Set<string>;
   total: number;
@@ -186,9 +112,6 @@ type RolloutSnapshot = SnapshotOptions & {
   mapping: RolloutMappingState;
   contextUsage?: ContextUsage;
 };
-type CompleteRows = {
-  rows: RolloutRow[]; parsedOffset: number; firstCompleteOffset: number; recoveredLeadingRow?: boolean;
-};
 const activityMarkers = [
   { needle: Buffer.from('"type":"task_started"'), status: 'inProgress' },
   { needle: Buffer.from('"type":"task_complete"'), status: 'completed' },
@@ -205,27 +128,23 @@ type CachedGeneratedImages = {
   tail: Buffer; rows: RolloutRow[]; items: RolloutItem[];
 };
 const generatedImageCache = new Map<string, CachedGeneratedImages>();
-const generatedImageReads = new Map<string, Promise<RolloutItem[]>>();
+const generatedImageReads = new InFlightReads<RolloutItem[]>();
 
 // Summary RPCs omit image items. Read only lightweight references from a bounded
 // local window instead of fetching full turns and their multi-megabyte results.
 export function readRolloutGeneratedImages(filePath: string): Promise<RolloutItem[]> {
-  const pending = generatedImageReads.get(filePath);
-  if (pending) return pending;
-  const read = scanRolloutGeneratedImages(filePath).finally(() => { generatedImageReads.delete(filePath); });
-  generatedImageReads.set(filePath, read);
-  return read;
+  return generatedImageReads.run(filePath, () => scanRolloutGeneratedImages(filePath));
 }
 
 async function scanRolloutGeneratedImages(filePath: string): Promise<RolloutItem[]> {
   const handle = await open(filePath, 'r');
   try {
     const info = await handle.stat();
-    const signature = `${info.dev}:${info.ino}:${info.birthtimeMs}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    const signature = rolloutSignature(info);
     const cached = generatedImageCache.get(filePath);
     if (cached?.signature === signature) return cached.items;
     const floor = Math.max(0, info.size - MAX_GENERATED_IMAGE_SCAN_BYTES);
-    const fileIdentity = `${info.dev}:${info.ino}:${info.birthtimeMs}`;
+    const fileIdentity = rolloutIdentity(info);
     // Reuse only an append to the same bounded window. A partial final JSON line
     // is reread from its start when it becomes complete; replacement/truncation
     // invalidates the index, as does a changed boundary in the existing file.
@@ -281,16 +200,6 @@ async function scanRolloutGeneratedImages(filePath: string): Promise<RolloutItem
   } finally { await handle.close(); }
 }
 
-export async function readRolloutModelSettings(filePath: string, maxBytes?: number): Promise<RolloutModelSettings> {
-  const handle = await open(filePath, 'r');
-  try {
-    const end = (await handle.stat()).size;
-    return await findLatestModelSettingsBefore(handle, end, maxBytes == null ? 0 : Math.max(0, end - maxBytes));
-  } finally {
-    await handle.close();
-  }
-}
-
 export async function readRolloutContextUsage(filePath: string): Promise<ContextUsage | undefined> {
   const handle = await open(filePath, 'r');
   try {
@@ -314,7 +223,7 @@ export async function readRolloutTail(options: RolloutOptions) {
       return await readHistoryPage(handle, fileStat.size, threadId, options.cursor);
     }
     const cached = rolloutCache.get(filePath);
-    const fileIdentity = `${fileStat.dev}:${fileStat.ino}:${fileStat.birthtimeMs}`;
+    const fileIdentity = rolloutIdentity(fileStat);
     const reusable = cached
       && cached.fileIdentity === fileIdentity
       && cached.threadId === threadId
@@ -558,34 +467,6 @@ async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: numb
   return { rows, firstCompleteOffset, parsedOffset: newestParsedOffset ?? end, nextOffset: cursor };
 }
 
-async function readCompleteRows(
-  handle: FileHandle, start: number, end: number, dropLeadingPartial: boolean,
-): Promise<CompleteRows> {
-  const length = Math.max(0, end - start);
-  if (!length) return { rows: [], parsedOffset: start, firstCompleteOffset: start };
-  const buffer = Buffer.alloc(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, start);
-  const data = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
-  let begin = 0;
-  const recoveredRows: RolloutRow[] = [];
-  if (dropLeadingPartial) {
-    const firstNewline = data.indexOf(0x0a);
-    if (firstNewline < 0) return { rows: [], parsedOffset: start, firstCompleteOffset: end };
-    recoveredRows.push(...recoverGeneratedImageRows(data.subarray(0, firstNewline).toString('utf8')));
-    begin = firstNewline + 1;
-  }
-  const firstCompleteOffset = start + begin;
-  const lastNewline = data.lastIndexOf(0x0a);
-  if (lastNewline < begin) {
-    return { rows: recoveredRows, parsedOffset: firstCompleteOffset, firstCompleteOffset,
-      recoveredLeadingRow: recoveredRows.length > 0 };
-  }
-  const rows = recoveredRows.concat(data.subarray(begin, lastNewline + 1).toString('utf8')
-    .split('\n').filter(Boolean).map(parseRow).filter((row): row is RolloutRow => Boolean(row)));
-  return { rows, parsedOffset: start + lastNewline + 1, firstCompleteOffset,
-    recoveredLeadingRow: recoveredRows.length > 0 };
-}
-
 async function initialTurnIdForWindow(handle: FileHandle, window: CompleteRows) {
   if (window.firstCompleteOffset <= 0 || !hasVisibleRowsBeforeFirstTaskStart(window.rows)) return '';
   return (await findLatestActivityBefore(handle, window.firstCompleteOffset)).id;
@@ -620,9 +501,7 @@ async function findLatestActivityBefore(handle: FileHandle, endOffset: number): 
   while (cursor > 0) {
     const start = Math.max(0, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
     const readEnd = Math.min(endOffset, cursor + ACTIVITY_SCAN_OVERLAP_BYTES);
-    const buffer = Buffer.alloc(readEnd - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const data = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+    const data = await readFileRange(handle, start, readEnd, 'rollout');
     let latest: (typeof activityMarkers[number] & { index: number }) | null = null;
     for (const marker of activityMarkers) {
       const index = data.lastIndexOf(marker.needle);
@@ -652,9 +531,7 @@ async function findLatestPlanBefore(handle: FileHandle, endOffset: number): Prom
   while (cursor > lowerBound) {
     const start = Math.max(lowerBound, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
     const readEnd = Math.min(endOffset, cursor + PLAN_SCAN_OVERLAP_BYTES);
-    const buffer = Buffer.alloc(readEnd - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const data = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
+    const data = await readFileRange(handle, start, readEnd, 'rollout');
     const taskIndex = data.lastIndexOf(taskNeedle);
     let planIndex = data.lastIndexOf(planNeedle);
     while (planIndex >= 0) {
@@ -725,81 +602,6 @@ async function findLatestPurposeBefore(handle: FileHandle, endOffset: number): P
   return '';
 }
 
-async function findLatestModelSettingsBefore(
-  handle: FileHandle, endOffset: number, earliestOffset = 0,
-): Promise<RolloutModelSettings> {
-  const settings: RolloutModelSettings = {};
-  let cursor = endOffset;
-  while (cursor > earliestOffset) {
-    const start = Math.max(earliestOffset, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
-    const readEnd = Math.min(endOffset, cursor + PLAN_SCAN_OVERLAP_BYTES);
-    const window = await readCompleteRows(handle, start, readEnd, start > 0);
-    for (let index = window.rows.length - 1; index >= 0; index -= 1) {
-      const rowSettings = modelSettingsFromRow(window.rows[index]);
-      if (!rowSettings) continue;
-      settings.model ||= rowSettings.model;
-      settings.reasoningEffort ||= rowSettings.reasoningEffort;
-      settings.serviceTier ||= rowSettings.serviceTier;
-      if (settings.model && settings.reasoningEffort && settings.serviceTier) return settings;
-    }
-    cursor = start;
-  }
-  return settings;
-}
-
-async function findLatestPermissionModeBefore(
-  handle: FileHandle, endOffset: number,
-): Promise<PermissionMode | undefined> {
-  let cursor = endOffset;
-  while (cursor > 0) {
-    const start = Math.max(0, cursor - ACTIVITY_SCAN_CHUNK_BYTES);
-    const readEnd = Math.min(endOffset, cursor + PLAN_SCAN_OVERLAP_BYTES);
-    const window = await readCompleteRows(handle, start, readEnd, start > 0);
-    for (let index = window.rows.length - 1; index >= 0; index -= 1) {
-      const mode = permissionModeFromRow(window.rows[index]);
-      if (mode) return mode;
-    }
-    cursor = start;
-  }
-  return undefined;
-}
-
-function permissionModeFromRow(row: RolloutRow): PermissionMode | undefined {
-  const payload = row?.payload || {};
-  const source = row?.type === 'turn_context'
-    ? payload
-    : payload.type === 'thread_settings_applied' ? payload.thread_settings || {} : null;
-  if (!source) return undefined;
-  const approvalPolicy = String(source.approval_policy || source.approvalPolicy || '').trim();
-  const reviewer = String(source.approvals_reviewer || source.approvalsReviewer || '').trim();
-  const sandbox = String(
-    source.sandbox_policy?.type || source.sandboxPolicy?.type || source.permission_profile?.type || '',
-  ).replace(/[A-Z]/g, (match: string) => `-${match.toLowerCase()}`);
-  if (approvalPolicy === 'never' && /danger-full-access|disabled/.test(sandbox)) return 'full';
-  if (approvalPolicy === 'on-request' && reviewer === 'auto_review') return 'auto';
-  if (approvalPolicy || reviewer || sandbox) return 'ask';
-  return undefined;
-}
-
-function modelSettingsFromRow(row: RolloutRow): RolloutModelSettings | undefined {
-  const payload = row?.payload || {};
-  const source = row?.type === 'turn_context'
-    ? payload
-    : payload.type === 'thread_settings_applied' ? payload.thread_settings || {} : null;
-  if (!source) return undefined;
-  const model = String(source.model || '').trim();
-  const reasoningEffort = String(
-    source.reasoning_effort || source.effort || source.collaboration_mode?.settings?.reasoning_effort || '',
-  ).trim();
-  const serviceTier = String(source.service_tier || '').trim();
-  if (!model && !reasoningEffort && !serviceTier) return undefined;
-  return {
-    ...(model ? { model } : {}),
-    ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(serviceTier ? { serviceTier } : {}),
-  };
-}
-
 function appendItems(current: RolloutItem[], appended: RolloutItem[], maxItems: number) {
   const result = [...current];
   for (const item of appended) pushText(result, item);
@@ -808,13 +610,6 @@ function appendItems(current: RolloutItem[], appended: RolloutItem[], maxItems: 
 
 // A small prefix-boundary sample preserves cheap incremental reads while
 // detecting file replacement and the common truncate-then-regrow case.
-async function readCacheTail(handle: FileHandle, size: number) {
-  const length = Math.min(size, 512);
-  const buffer = Buffer.alloc(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, size - length);
-  return buffer.subarray(0, bytesRead);
-}
-
 function rememberSnapshot(filePath: string, snapshot: CachedRollout) {
   rolloutCache.delete(filePath);
   rolloutCache.set(filePath, snapshot);
@@ -998,33 +793,6 @@ function epochMillis(value: unknown) {
   if (typeof value === 'number' && Number.isFinite(value)) return value > 10_000_000_000 ? value : value * 1_000;
   const parsed = Date.parse(String(value || ''));
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function parseRow(line: string): RolloutRow | null {
-  try { return JSON.parse(line); } catch { return null; }
-}
-
-function recoverGeneratedImageRows(partialRow: string): RolloutRow[] {
-  const rows: RolloutRow[] = [];
-  const completedAt = /"completed_at_ms"\s*:\s*(\d{13})\b/.exec(partialRow);
-  const pattern = /"(?:saved_path|savedPath)"\s*:\s*("(?:\\.|[^"\\])*")/g;
-  for (const match of partialRow.matchAll(pattern)) {
-    try {
-      const savedPath = JSON.parse(match[1]);
-      if (typeof savedPath === 'string' && /\.codex[\\/]generated_images[\\/]/i.test(savedPath)) {
-        rows.push({
-          type: 'event_msg',
-          // Extension image events put completion time after the large image
-          // result, so it survives a bounded read that drops the row's prefix.
-          ...(completedAt
-            ? { timestamp: new Date(Number(completedAt[1])).toISOString() }
-            : {}),
-          payload: { type: 'image_generation_end', status: 'completed', saved_path: savedPath },
-        });
-      }
-    } catch { /* incomplete JSON string */ }
-  }
-  return rows;
 }
 
 async function mappingStateBefore(
