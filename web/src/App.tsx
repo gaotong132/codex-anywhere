@@ -20,7 +20,6 @@ import {
   latestTurnProgressItemId,
   loadKnownAttachments,
   acknowledgeOptimisticUser,
-  prependHistoryPage,
   resolveTimelineAttachments,
   type ImageAttachment,
   type KnownAttachment,
@@ -67,7 +66,7 @@ import {
 import { ConversationTimeline, preloadMessageBubble } from './conversation-timeline';
 import { useConversationScroll } from './use-conversation-scroll';
 import { useTimelineImages } from './timeline-images';
-import { loadHistoryPage } from './history-page-loader';
+import { loadHistoryPage, loadOlderHistory } from './history-page-loader';
 import { initialHistoryExecution, liveHistoryUpdate, unresolvedQuestionIds } from './live-history';
 import { useConversationExecution } from './conversation-execution';
 import { SessionSidebar } from './session-sidebar';
@@ -231,6 +230,8 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const [editTarget, setEditTarget] = useState<{ item: TimelineItem; threadId: string; environment: string; selection: number } | null>(null);
   const [editingMessage, setEditingMessage] = useState(false);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
   const [resolvedQuestionAnswers, setResolvedQuestionAnswers] = useState<Record<string, string>>({});
   const visibleQuestionIdsRef = useRef<string[]>([]);
   visibleQuestionIdsRef.current = useMemo(
@@ -1273,34 +1274,40 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
     if (!cursor) initialHistoryAttemptRef.current = `${requestVersion}:${connectionEpoch}:${resumeEpoch}`;
     setHistoryLoading(true);
     if (cursor) setOlderHistoryError(false);
+    const isCurrent = () => !controller.signal.aborted && selectedRequestRef.current === requestVersion
+      && threadIdRef.current === targetThreadId && secureChannelRef.current === requestChannel;
     try {
-      const { page, snapshot, items } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE, controller.signal);
-      if (controller.signal.aborted || selectedRequestRef.current !== requestVersion || threadIdRef.current !== targetThreadId
-        || secureChannelRef.current !== requestChannel) {
+      if (cursor) {
+        const batch = await loadOlderHistory(timelineRef.current, cursor, async (before) => {
+          const result = await loadHistoryPage(request, targetThreadId, before, HISTORY_PAGE_SIZE, controller.signal);
+          return isCurrent() ? result : null;
+        });
+        if (!batch || !isCurrent()) return;
+        if (messageListRef.current && !viewport.following) viewport.capture(messageListRef.current);
+        setTimeline(batch.timeline);
+        rememberQuestionReplies(batch.replies);
+        setNextCursor(batch.nextCursor);
+        setOlderHistoryError(batch.failed);
+        if (batch.reachedLimit) setOlderHistoryAutoLoadEnabled(false);
         return;
       }
-      if (cursor) {
-        if (messageListRef.current && !viewport.following) viewport.capture(messageListRef.current);
-        setTimeline((current) => prependHistoryPage(items, current));
-      }
-      else {
-        const state = snapshot || page;
-        setContextUsage(normalizeContextUsage(state.contextUsage) || normalizeContextUsage(page.contextUsage) || null);
-        viewport.following = true;
-        viewport.forceBottom = true;
-        setTimeline(startTimelineCompaction(items, state.activityId || '', epochMillis(state.compactionStartedAt)));
-        followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
-        latestActivityIdRef.current = state.activityId || '';
-        if (snapshot) liveHistoryHydratedThreadRef.current = targetThreadId;
-        updateExecution(initialHistoryExecution(state));
-      }
+      const { page, snapshot, items } = await loadHistoryPage(request, targetThreadId, null, HISTORY_PAGE_SIZE, controller.signal);
+      if (!isCurrent()) return;
+      const state = snapshot || page;
+      setContextUsage(normalizeContextUsage(state.contextUsage) || normalizeContextUsage(page.contextUsage) || null);
+      viewport.following = true;
+      viewport.forceBottom = true;
+      setTimeline(startTimelineCompaction(items, state.activityId || '', epochMillis(state.compactionStartedAt)));
+      followFingerprintRef.current = historyFingerprint(state.turns, state.turnProgress);
+      latestActivityIdRef.current = state.activityId || '';
+      if (snapshot) liveHistoryHydratedThreadRef.current = targetThreadId;
+      updateExecution(initialHistoryExecution(state));
       rememberQuestionReplies(page.questionReplies);
       rememberQuestionReplies(snapshot?.questionReplies);
       setNextCursor(page.nextCursor || null);
-      if (cursor) setOlderHistoryError(false);
       setInitialHistoryLoaded(true);
     } catch (error) {
-      if (!controller.signal.aborted && selectedRequestRef.current === requestVersion && secureChannelRef.current === requestChannel) {
+      if (isCurrent()) {
         if (cursor) setOlderHistoryError(true);
         else reportTimelineError(error);
       }
@@ -1649,13 +1656,13 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const handleMessageScroll = useCallback(() => {
     const element = messageListRef.current;
     if (!element) return;
-    if (!viewport.onScroll(element)) return;
+    if (!viewport.onScroll(element) || olderHistoryError) return;
     const browsingOlder = element.scrollHeight - element.scrollTop - element.clientHeight > 2;
     if (browsingOlder) setOlderHistoryAutoLoadEnabled(true);
     if (browsingOlder && shouldLoadOlderHistory(
       element, nextCursor, initialHistoryLoaded, historyLoading,
     )) loadOlder();
-  }, [historyLoading, initialHistoryLoaded, loadOlder, nextCursor]);
+  }, [historyLoading, initialHistoryLoaded, loadOlder, nextCursor, olderHistoryError]);
 
   const chooseAttachment = useCallback((files: File[]) => {
     const selectionVersion = selectedRequestRef.current;

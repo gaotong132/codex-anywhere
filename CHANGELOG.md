@@ -4,6 +4,7 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- Load earlier conversation in larger batches when tool output or already visible messages fill a page. A failed follow-up read keeps the messages loaded so far and can be retried.
 - Keep earlier messages in long conversations, skip repeated rendering work on unchanged polls and cancel obsolete history reads when switching chats.
 - Recognize interrupted turns and newer custom permission profiles. Ignore late session metadata after deletion or history replacement.
 - Share concurrent connector reads and read the relay registry once per heartbeat, including checks for linked browsers.

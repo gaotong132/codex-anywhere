@@ -1,6 +1,71 @@
 import type { HistoryPage } from './app-types';
 import type { BridgeRequest } from './bridge-request-manager';
-import { attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, type TimelineItem } from './history-utils';
+import {
+  attachLatestAssistantFileChanges, historyItems, mergeHistorySnapshot, prependHistoryPage, type TimelineItem,
+} from './history-utils';
+
+const MAX_OLDER_PAGES = 4;
+const MIN_NEW_MESSAGES = 12;
+const MIN_NEW_CHARACTERS = 1_600;
+
+function conversationSize(items: TimelineItem[]) {
+  let messages = 0;
+  let characters = 0;
+  for (const item of items) {
+    if (item.kind === 'system' || item.kind === 'error') continue;
+    messages += item.progressParts?.length || 1;
+    characters += item.text.length;
+  }
+  return { messages, characters };
+}
+
+// The live snapshot can reach several pages behind the initial cursor. Size
+// one user action by what survives deduplication, including paragraphs added
+// inside an existing progress block. Commit the batch with one scroll anchor.
+export async function loadOlderHistory(
+  current: TimelineItem[], cursor: string,
+  read: (cursor: string) => Promise<{ page: HistoryPage; items: TimelineItem[] } | null>,
+) {
+  const before = conversationSize(current);
+  const visited = new Set<string>();
+  const pages: TimelineItem[][] = [];
+  const replies: NonNullable<HistoryPage['questionReplies']> = [];
+  let merged = current;
+  let nextCursor: string | null = cursor;
+  let failed = false;
+  while (nextCursor && pages.length < MAX_OLDER_PAGES) {
+    visited.add(nextCursor);
+    let result;
+    try {
+      result = await read(nextCursor);
+    } catch (error) {
+      if (!pages.length) throw error;
+      // Keep successful pages and retry from the exact failed cursor.
+      failed = true;
+      break;
+    }
+    if (!result) return null;
+    const { page, items } = result;
+    pages.push(items);
+    replies.unshift(...(page.questionReplies || []));
+    merged = prependHistoryPage(items, merged);
+    if (page.nextCursor && visited.has(page.nextCursor)) {
+      failed = true;
+      break;
+    }
+    nextCursor = page.nextCursor;
+    const after = conversationSize(merged);
+    if (after.messages - before.messages >= MIN_NEW_MESSAGES
+      || after.characters - before.characters >= MIN_NEW_CHARACTERS) break;
+  }
+  return {
+    nextCursor, replies, failed, reachedLimit: pages.length === MAX_OLDER_PAGES,
+    // A poll or a new message may have landed during the read.
+    timeline(latest: TimelineItem[]) {
+      return latest === current ? merged : pages.reduce((items, page) => prependHistoryPage(page, items), latest);
+    },
+  };
+}
 
 export async function loadHistoryPage(
   request: BridgeRequest, threadId: string, cursor: string | null, limit: number, signal?: AbortSignal,
