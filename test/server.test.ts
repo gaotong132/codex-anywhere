@@ -819,3 +819,20 @@ test('server rejects browser WebSocket connections from another origin', async (
   assert.equal(response.statusCode, 403);
   response.resume();
 });
+
+test('socket errors detach only the failed connector without taking down other routes', async t => {
+  const server = createBridgeServer({ connectorToken: TOKEN });
+  t.after(() => server.close());
+  const address = await server.listen(0, '127.0.0.1');
+  const url = `ws://127.0.0.1:${address!.port}/ws`;
+  const clients = await Promise.all(['a', 'b'].map(deviceId => authenticateSocket({
+    url, role: 'connector', token: TOKEN, deviceId, registry: server.deviceRegistry,
+  })));
+  const closed = once(clients[0].socket, 'close');
+  server.connectors.get('a')!.emit('error', new Error('transport failed'));
+  await closed;
+  const pong = nextJson(clients[1].socket);
+  clients[1].socket.send('{"type":"ping"}');
+  assert.equal((await pong).type, 'pong');
+  clients[1].socket.close();
+});

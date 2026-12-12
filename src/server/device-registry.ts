@@ -107,13 +107,24 @@ export class DeviceRegistry {
     this.prune(false);
   }
 
+  approvalSnapshot() {
+    const entries = this.listApproved();
+    const key = (role: AuthRole, device: Pick<DeviceAuthProof, 'id' | 'publicKey'>) =>
+      JSON.stringify([role, device.id, device.publicKey]);
+    const direct = new Set(entries.filter(entry => !entry.linkedFrom).map(entry => key(entry.role, entry)));
+    const approved = new Set(direct);
+    for (const entry of entries) {
+      // A linked browser can never sponsor another browser.
+      if (entry.linkedFrom && direct.has(key('client', entry.linkedFrom))) approved.add(key(entry.role, entry));
+    }
+    return {
+      entries,
+      isApproved: (role: AuthRole, device: Pick<DeviceAuthProof, 'id' | 'publicKey'>) => approved.has(key(role, device)),
+    };
+  }
+
   isApproved(role: AuthRole, device: Pick<DeviceAuthProof, 'id' | 'publicKey'>) {
-    this.refresh();
-    return this.state.approved.some((entry) => (
-      entry.role === role && entry.id === device.id && entry.publicKey === device.publicKey
-      && (!entry.linkedFrom || this.state.approved.some((parent) => parent.role === 'client'
-        && !parent.linkedFrom && parent.id === entry.linkedFrom!.id && parent.publicKey === entry.linkedFrom!.publicKey))
-    ));
+    return this.approvalSnapshot().isApproved(role, device);
   }
 
   approveLinkedBrowser(device: Pick<DeviceAuthProof, 'id' | 'publicKey'>, sponsor: Pick<DeviceAuthProof, 'id' | 'publicKey'>) {
