@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadHistoryPage } from '../web/src/history-page-loader.js';
+import { loadHistoryPage, loadOlderHistory } from '../web/src/history-page-loader.js';
 import { historyItems, mergeHistorySnapshot, prependHistoryPage } from '../web/src/history-utils.js';
 import type { HistoryPage } from '../web/src/app-types.js';
 import { BridgeRequestManager, type BridgeRequest } from '../web/src/bridge-request-manager.js';
@@ -146,4 +146,72 @@ test('a mismatched conversation is rejected before it can be merged or shown', a
     })) as BridgeRequest;
     await assert.rejects(loadHistoryPage(read, 'session', null, 6), /session_delivery_mismatch/);
   }
+});
+
+function olderProgress(from: number, to: number, nextCursor: string | null) {
+  const page: HistoryPage = {
+    threadId: 'session', source: 'rolloutPage', nextCursor,
+    turns: [{ id: `range-${from}-${to}`, items: Array.from({ length: to - from }, (_, index) => ({
+      type: 'agentMessage', phase: 'commentary', turnId: 'one-turn',
+      text: `Update ${from + index}`, completedAt: 1_800_000_000_000 + from + index,
+    })) }],
+  };
+  return { page, items: historyItems(page.turns, page.source) };
+}
+
+test('one older read skips live overlap and counts new paragraphs in the same bubble', async () => {
+  const current = olderProgress(30, 60, null).items;
+  const calls: string[] = [];
+  const batch = await loadOlderHistory(current, 'overlap', async cursor => {
+    calls.push(cursor);
+    if (cursor === 'overlap') return olderProgress(35, 59, 'partial');
+    if (cursor === 'partial') return olderProgress(26, 35, 'earlier');
+    return olderProgress(10, 26, 'remaining');
+  });
+  assert.ok(batch);
+  assert.deepEqual(calls, ['overlap', 'partial', 'earlier']);
+  assert.equal(batch.nextCursor, 'remaining');
+  assert.equal(batch.failed, false);
+  const merged = batch.timeline(current);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, current[0].id);
+  assert.equal(merged[0].text, olderProgress(10, 60, null).items[0].text);
+  const polled = olderProgress(30, 61, null).items;
+  assert.equal(batch.timeline(polled)[0].text, olderProgress(10, 61, null).items[0].text);
+});
+
+test('sparse reads stop at the request budget, a substantial message or the oldest page', async () => {
+  let calls = 0;
+  const empty = await loadOlderHistory([], '0', async () => olderProgress(0, 0, String(++calls)));
+  assert.equal(calls, 4);
+  assert.equal(empty?.reachedLimit, true);
+  assert.equal(empty?.nextCursor, '4');
+  const long = olderProgress(0, 1, 'remaining');
+  long.items[0].text = '正文'.repeat(1500);
+  const full = await loadOlderHistory([], 'first', async () => long);
+  assert.equal(full?.failed, false);
+  assert.equal(full?.nextCursor, 'remaining');
+  const last = await loadOlderHistory([], 'last', async () => olderProgress(0, 1, null));
+  assert.equal(last?.nextCursor, null);
+  assert.equal(last?.timeline([])[0].text, 'Update 0');
+});
+
+test('failed continuation keeps earlier results and replies, stale reads discard the whole batch', async () => {
+  const first = olderProgress(2, 5, 'retry');
+  first.page.questionReplies = [{ questionItemId: 'q', answer: 'selected' }];
+  const partial = await loadOlderHistory([], 'first', async cursor => {
+    if (cursor === 'first') return first;
+    throw new Error('request_timeout');
+  });
+  assert.equal(partial?.failed, true);
+  assert.equal(partial?.nextCursor, 'retry');
+  assert.deepEqual(partial?.replies, first.page.questionReplies);
+  assert.equal(partial?.timeline([])[0].text, first.items[0].text);
+  await assert.rejects(loadOlderHistory([], 'retry', async () => { throw new Error('offline'); }), /offline/);
+  const stale = await loadOlderHistory([], 'first', async cursor => cursor === 'first' ? first : null);
+  assert.equal(stale, null);
+  const cycle = await loadOlderHistory([], 'first', async cursor =>
+    cursor === 'first' ? first : olderProgress(0, 2, 'first'));
+  assert.equal(cycle?.failed, true);
+  assert.equal(cycle?.nextCursor, 'retry');
 });

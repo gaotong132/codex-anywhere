@@ -100,13 +100,15 @@ test('bounded tail and older pages recover Extension images across large Base64 
     for (let page = 0; page < 20; page++) {
       const result = await readRolloutTail({ filePath, threadId: 'thread-image', paged: true, cursor });
       assert.ok(JSON.stringify(result).length < 10_000, 'history never transfers Base64 rows');
-      images.push(...result.turns.flatMap((t) => t.items).filter((item) => item.attachment));
+      // Pages arrive newest first, but a single page can contain both images
+      // in chronological order. Reassemble pages as the timeline does.
+      images.unshift(...result.turns.flatMap((t) => t.items).filter((item) => item.attachment));
       cursor = result.nextCursor;
       if (!cursor) break;
     }
     assert.equal(cursor, null);
     assert.deepEqual(images.map((item) => [item.attachment?.name, item.turnId, item.completedAt]), [
-      ['edited.png', 'second', completedAt + 1000], ['result.png', 'first', completedAt],
+      ['result.png', 'first', completedAt], ['edited.png', 'second', completedAt + 1000],
     ]);
     const references = await readRolloutGeneratedImages(filePath);
     assert.deepEqual(references.map((item) => item.attachment?.name), ['result.png', 'edited.png']);

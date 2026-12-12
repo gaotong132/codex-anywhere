@@ -20,6 +20,34 @@ const commentary = (text: string, seconds: number) => row({
   type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text }],
 }, seconds, 'response_item');
 
+test('paging past large tool outputs brings back a batch of new paragraphs on the first click', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'anywhere-sparse-history-'));
+  const filePath = join(directory, 'rollout.jsonl');
+  t.after(async () => { internals.rolloutCache.delete(filePath); await rm(directory, { recursive: true }); });
+  const codex = new CodexAppServer({ runtimeCwd: directory });
+  codex.ensureStarted = async () => {};
+  codex.sessionMetadata.set(threadId, { cwd: directory, path: filePath, canAcceptDirectInput: false });
+  const updates = Array.from({ length: 40 }, (_, i) => `Update ${i}`);
+  const tool = row({ type: 'function_call_output', output: 'private'.repeat(45000) }, 0, 'response_item');
+  await writeFile(filePath, row({ type: 'task_started', turn_id: turnId })
+    + updates.map((text, i) => tool + commentary(text, i + 1)).join('') + '{"type":"unfinished');
+  const request: BridgeRequest = (async (_action, payload) => codex.listSessionTurns(threadId, payload)) as BridgeRequest;
+  const initial = await loadHistoryPage(request, threadId, null, 6);
+  assert.ok(initial.page.nextCursor);
+  const visible = initial.items[0].progressParts!.length;
+  assert.ok(visible > initial.page.turns[0].items!.length, 'live tail overlaps older pages');
+  const older = await loadHistoryPage(request, threadId, initial.page.nextCursor, 6);
+  const merged = prependHistoryPage(older.items, initial.items);
+  assert.equal(merged[0].id, initial.items[0].id);
+  const count = merged[0].progressParts!.length;
+  assert.ok(count >= visible + 8, `only ${count - visible} new paragraphs`);
+  assert.equal(merged[0].text, updates.slice(-count).join('\n\n'));
+  assert.ok(older.page.nextCursor, 'stop once the page is filled');
+  const rest = await loadHistoryPage(request, threadId, older.page.nextCursor, 6);
+  assert.equal(rest.page.nextCursor, null);
+  assert.equal(prependHistoryPage(rest.items, merged)[0].text, updates.join('\n\n'));
+});
+
 test('a single turn below 64 MiB exposes all process messages across paging, polling and refresh', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'anywhere-long-turn-'));
   const filePath = join(directory, 'rollout.jsonl');

@@ -37,6 +37,8 @@ import {
 const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_ITEMS = 80;
 const HISTORY_PAGE_BYTES = 512 * 1024;
+const OLDER_PAGE_MESSAGES = 24;
+const OLDER_PAGE_TEXT_LENGTH = 64 * 1024;
 const MAX_VISIBLE_HISTORY_SCAN_BYTES = 16 * 1024 * 1024;
 // Summary hydration is used below the app-server's 64 MiB rollout cutoff.
 const MAX_GENERATED_IMAGE_SCAN_BYTES = 64 * 1024 * 1024;
@@ -272,7 +274,7 @@ async function readHistoryPage(
   handle: FileHandle, fileSize: number, threadId: string, encodedCursor?: string | null,
 ) {
   const endOffset = decodeRolloutCursor(encodedCursor, fileSize);
-  const window = await readVisibleRows(handle, endOffset, HISTORY_PAGE_BYTES);
+  const window = await readVisibleRows(handle, endOffset, HISTORY_PAGE_BYTES, Boolean(encodedCursor));
   const activity = encodedCursor
     ? { status: 'completed' as const, id: '', startedAt: null }
     : await activityForHistoryPage(handle, window.rows, window.firstCompleteOffset);
@@ -439,32 +441,45 @@ async function updateSnapshot(handle: FileHandle, fileSize: number, cached: Roll
   };
 }
 
-// Compaction snapshots can span several megabytes in one JSONL row. Keep the
-// normal page small, but cross empty byte ranges to reach actual conversation.
-// Each read remains bounded; a cursor is returned if the scan budget runs out.
-async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: number) {
+// Keep initial display and polling cheap. When browsing backwards a single
+// tool result can fill a chunk, so size the page by conversation content.
+// Check targets between chunks to keep the existing exact row boundaries.
+async function readVisibleRows(handle: FileHandle, end: number, chunkBytes: number, older = false) {
   const floor = Math.max(0, end - Math.max(chunkBytes, MAX_VISIBLE_HISTORY_SCAN_BYTES));
   let cursor = end;
   let newestParsedOffset: number | undefined;
-  let rows: RolloutRow[] = [];
+  const chunks: RolloutRow[][] = [];
+  let messages = 0;
+  let textLength = 0;
+  let visible = 0;
   let firstCompleteOffset = end;
   do {
     const start = Math.max(floor, cursor - chunkBytes);
     const window = await readCompleteRows(handle, start, cursor, start > 0);
     newestParsedOffset ??= window.parsedOffset;
-    rows = window.rows.concat(rows);
+    chunks.push(window.rows);
     firstCompleteOffset = window.firstCompleteOffset;
+    // A short read at the scan floor can contain only the end of a normal
+    // row. Keep its end as the cursor so the next page can read it in full.
+    if (start > 0 && cursor - start < chunkBytes && firstCompleteOffset === cursor && !window.recoveredLeadingRow) break;
     // A recovered image belongs to the partial row before firstCompleteOffset.
     // Consume its suffix too, otherwise the next page emits the same image again.
     const next = window.recoveredLeadingRow ? start
       : firstCompleteOffset < cursor ? firstCompleteOffset : start;
     if (next >= cursor) break;
     cursor = next;
-    // Map only this chunk when deciding whether to stop; tool output and
-    // reasoning are not visible, while messages and timeline notices are.
-    if (mapRolloutRows(window.rows).length) break;
+    // Only project the new chunk for sizing. Map the full page in order
+    // afterwards so turn IDs, tool summaries and file changes span chunks.
+    const items = mapRolloutRows(window.rows);
+    if (!older && items.length) break;
+    visible += items.length;
+    for (const item of items) {
+      if (item.type === 'userMessage' || item.type === 'agentMessage') messages++;
+      textLength += item.text.length;
+    }
+    if (messages >= OLDER_PAGE_MESSAGES || textLength >= OLDER_PAGE_TEXT_LENGTH || visible >= DEFAULT_MAX_ITEMS) break;
   } while (cursor > floor);
-  return { rows, firstCompleteOffset, parsedOffset: newestParsedOffset ?? end, nextOffset: cursor };
+  return { rows: chunks.reverse().flat(), firstCompleteOffset, parsedOffset: newestParsedOffset ?? end, nextOffset: cursor };
 }
 
 async function initialTurnIdForWindow(handle: FileHandle, window: CompleteRows) {

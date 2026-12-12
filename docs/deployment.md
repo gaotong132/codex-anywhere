@@ -285,8 +285,10 @@ connector's execution roots. Missing current metadata is labelled unknown and of
 action. Neither this display path nor its snapshot token authorizes a cold writer outside those roots.
 
 Conversation history reads bounded pages from the local rollout whenever it is available, including
-process messages within a single long-running turn. Scroll up or use **Load older messages** to cross
-the live tail's byte window. Refreshing or reconnecting must preserve that older-history cursor.
+process messages within a single long-running turn. Scroll up or use **Load older messages** to fetch
+a batch without losing your reading position. If tool output or messages already on screen leave little
+new content, Web can read up to four pages per action. A failed follow-up keeps the loaded pages.
+Tap **Retry** to continue from the failed page. Refreshing or reconnecting keeps older history accessible.
 Inputs, process messages and final replies retain their complete text; raw reasoning and tool output
 are excluded. If the local file is unavailable, the connector falls back to app-server summaries,
 which may omit process details.
