@@ -347,6 +347,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   const sendingRef = useRef(new Set<string>());
   const sessionRefreshInFlightRef = useRef<{ environment: string; channel: BrowserSecureChannel | null } | null>(null);
   const olderHistoryLoadingRef = useRef<number | null>(null);
+  const historyReadRef = useRef<AbortController | null>(null);
   const initialHistoryAttemptRef = useRef('');
   const liveHistoryHydratedThreadRef = useRef<string | null>(null);
   const runningRef = useRef(running);
@@ -1229,6 +1230,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       socketRef.current = null;
       secureChannelRef.current?.clear();
       secureChannelRef.current = null;
+      historyReadRef.current?.abort();
       socket?.close(1000, 'page closed');
       rejectPendingRequests(t('页面已关闭', 'Page closed'));
     };
@@ -1262,13 +1264,18 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
   }, [authenticated, online, refreshSessions]);
 
   const loadHistory = useCallback(async (targetThreadId: string, cursor: string | null, requestVersion: number) => {
+    if (requestVersion !== selectedRequestRef.current || threadIdRef.current !== targetThreadId) return;
+    if (cursor && historyReadRef.current) return;
+    historyReadRef.current?.abort();
+    const controller = new AbortController();
+    historyReadRef.current = controller;
     const requestChannel = secureChannelRef.current;
     if (!cursor) initialHistoryAttemptRef.current = `${requestVersion}:${connectionEpoch}:${resumeEpoch}`;
     setHistoryLoading(true);
     if (cursor) setOlderHistoryError(false);
     try {
-      const { page, snapshot, items } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE);
-      if (selectedRequestRef.current !== requestVersion || threadIdRef.current !== targetThreadId
+      const { page, snapshot, items } = await loadHistoryPage(request, targetThreadId, cursor, HISTORY_PAGE_SIZE, controller.signal);
+      if (controller.signal.aborted || selectedRequestRef.current !== requestVersion || threadIdRef.current !== targetThreadId
         || secureChannelRef.current !== requestChannel) {
         return;
       }
@@ -1293,12 +1300,17 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       if (cursor) setOlderHistoryError(false);
       setInitialHistoryLoaded(true);
     } catch (error) {
-      if (selectedRequestRef.current === requestVersion && secureChannelRef.current === requestChannel) {
+      if (!controller.signal.aborted && selectedRequestRef.current === requestVersion && secureChannelRef.current === requestChannel) {
         if (cursor) setOlderHistoryError(true);
         else reportTimelineError(error);
       }
     } finally {
-      if (selectedRequestRef.current === requestVersion) setHistoryLoading(false);
+      // A failed summary can leave its parallel live read pending.
+      controller.abort();
+      if (historyReadRef.current === controller) {
+        historyReadRef.current = null;
+        if (selectedRequestRef.current === requestVersion) setHistoryLoading(false);
+      }
     }
   }, [connectionEpoch, resumeEpoch, rememberQuestionReplies, reportTimelineError, request, updateExecution]);
 
@@ -1344,6 +1356,7 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
         }, { signal: controller.signal });
         if (disposed || threadIdRef.current !== threadId || selectedRequestRef.current !== selection
           || secureChannelRef.current !== requestChannel) return;
+        if (page.threadId && page.threadId !== threadId) throw new Error('session_delivery_mismatch');
         if (version !== executionVersionRef.current) {
           schedule(800);
           return;
@@ -1391,6 +1404,8 @@ export default function App({ initialPairingInput = null }: { initialPairingInpu
       if (closeDrawer) setDrawerOpen(false);
       return;
     }
+    historyReadRef.current?.abort();
+    historyReadRef.current = null;
     cancelFileDownload();
     invalidateMessageAttachment();
     selectedRequestRef.current += 1;
