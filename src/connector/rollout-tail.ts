@@ -1,6 +1,7 @@
 import { InFlightReads } from './inflight-reads.js';
 import { open } from 'node:fs/promises';
 import { readFileRange } from './bounded-file.js';
+import { readLinkedPage } from './rollout-history-base.js';
 import {
   parseRow, readCacheTail, readCompleteRows, recoverGeneratedImageRows, rolloutIdentity, rolloutSignature,
   type CompleteRows, type RolloutRow,
@@ -222,7 +223,8 @@ export async function readRolloutTail(options: RolloutOptions) {
   try {
     const fileStat = await handle.stat();
     if (options.paged) {
-      return await readHistoryPage(handle, fileStat.size, threadId, options.cursor);
+      return await readLinkedPage(filePath, threadId, handle, fileStat.size, options.cursor,
+        (source, size, cursor, tag) => readHistoryPage(source, size, threadId, cursor, tag));
     }
     const cached = rolloutCache.get(filePath);
     const fileIdentity = rolloutIdentity(fileStat);
@@ -271,7 +273,7 @@ export async function readRolloutTail(options: RolloutOptions) {
 }
 
 async function readHistoryPage(
-  handle: FileHandle, fileSize: number, threadId: string, encodedCursor?: string | null,
+  handle: FileHandle, fileSize: number, threadId: string, encodedCursor?: string | null, segment?: string,
 ) {
   const endOffset = decodeRolloutCursor(encodedCursor, fileSize);
   const window = await readVisibleRows(handle, endOffset, HISTORY_PAGE_BYTES, Boolean(encodedCursor));
@@ -302,7 +304,7 @@ async function readHistoryPage(
   return {
     threadId,
     turns: items.length || activity.status !== 'unknown' ? [{
-      id: `rollout:${threadId}:${window.firstCompleteOffset}:${endOffset}`,
+      id: `rollout:${threadId}:${segment ? segment + ':' : ''}${window.firstCompleteOffset}:${endOffset}`,
       status: activity.status,
       startedAt: null,
       completedAt: null,

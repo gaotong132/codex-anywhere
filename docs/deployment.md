@@ -292,6 +292,9 @@ process messages within a single long-running turn. Scroll up or use **Load olde
 a batch without losing your reading position. If tool output or messages already on screen leave little
 new content, Web can read up to four pages per action. A failed follow-up keeps the loaded pages.
 Tap **Retry** to continue from the failed page. Refreshing or reconnecting keeps older history accessible.
+After a Desktop revert, older pages can follow the same chat's linked local history up to the
+saved cutoff. Messages discarded by the revert stay hidden. This requires the original, uncompressed
+files in Codex's dated session folders.
 Inputs, process messages and final replies retain their complete text; raw reasoning and tool output
 are excluded. If the local file is unavailable, the connector falls back to app-server summaries,
 which may omit process details.
