@@ -11,7 +11,7 @@ Codex Anywhere is a self-hosted web app for personal use. All you need on your p
 1. **The machine running Codex must stay powered on, awake and online.** If you shut down your computer, the relay won't take over its sessions.
 2. **You need a relay server.** Both your phone and the machine running Codex must be able to reach it. If you run Codex on a Linux server, that same server can host the relay.
 
-**If either requirement is a dealbreaker, you can stop here.**
+If either requirement is hard to meet right now, you can bookmark this guide and come back when you're ready.
 
 Self-hosting gives you **independence, security and control**. You choose where Codex runs and where your
 project files live. Messages and files are end-to-end encrypted between your browser and the connector.
