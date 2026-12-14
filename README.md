@@ -4,8 +4,18 @@ English · [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Se
 
 **Pick up a Codex session on your phone, right where you left off.**
 
-Codex Anywhere is a self-hosted web app for personal use. Codex and your project files stay on your
-Windows PC or Linux server. All you need on your phone is a browser.
+Codex Anywhere is a self-hosted web app for personal use. All you need on your phone is a browser.
+
+## Two requirements to consider first
+
+1. **The machine running Codex must stay powered on, awake and online.** If you shut down your computer, the relay won't take over its sessions.
+2. **You need a relay server.** Both your phone and the machine running Codex must be able to reach it. If you run Codex on a Linux server, that same server can host the relay.
+
+**If either requirement is a dealbreaker, you can stop here.**
+
+Self-hosting gives you **independence, security and control**. You choose where Codex runs and where your
+project files live. Messages and files are end-to-end encrypted between your browser and the connector.
+You decide which devices can connect and can revoke access at any time.
 
 ![Mobile views of the session list, live progress and a file preview](docs/assets/readme-hero.png)
 
@@ -35,7 +45,7 @@ the current turn in the browser. See [Desktop support](docs/deployment.md#deskto
 ## Quick start
 
 The [relay](docs/assets/how-it-works.svg) serves the web app and connects your browser to your machines.
-It can share a Linux server with a connector. Your PC initiates the connection, so it needs no public IP or open inbound ports.
+Your PC initiates the connection, so it needs no public IP or open inbound ports.
 
 Copy the [deployment prompt](docs/deployment.md#the-easiest-route-let-codex-handle-deployment) to have Codex help with setup, or follow the steps below.
 
@@ -65,8 +75,7 @@ Copy the [deployment prompt](docs/deployment.md#the-easiest-route-let-codex-hand
 
 ## Security and support
 
-Messages and files are end-to-end encrypted between the browser and the connector. The relay serves the
-web app, manages trusted devices and sees connection metadata.
+The relay serves the web app, manages trusted devices and sees connection metadata.
 
 A paired browser can read your sessions and preview some files outside the project directory. Only pair browsers you trust. Report security issues privately using the [security policy](docs/SECURITY.md).
 
