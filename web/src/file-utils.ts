@@ -42,6 +42,29 @@ export function isRasterImageFilePath(path: string) {
   return /\.(?:png|jpe?g|webp)$/i.test(path);
 }
 
+export function isHtmlFilePath(path: string) {
+  return /\.html?$/i.test(path);
+}
+
+// A fragment selects a view inside the page. It must never enter the file read or download path.
+export function htmlFragment(href = '') {
+  const index = href.indexOf('#');
+  return index < 0 ? '' : href.slice(index + 1);
+}
+
+export type OpenLocalFile = (path: string, fragment?: string) => void;
+
+export function messageFilePath(href?: string, basePath?: string, sessionCwd?: string) {
+  const path = localFilePathFromHref(href) || localFilePathFromRelativeHref(href, basePath);
+  if (path || !sessionCwd || basePath) return path;
+  // Only treat relative media/page links in chat as files on the selected machine.
+  const cwd = sessionCwd.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, '');
+  const directory = /[\\/]$/.test(cwd) ? cwd : cwd + (cwd.startsWith('/') ? '/' : '\\');
+  const relative = localFilePathFromRelativeHref(href, directory);
+  return relative && (isRasterImageFilePath(relative) || isHtmlFilePath(relative) || /\.svg$/i.test(relative))
+    ? relative : null;
+}
+
 export type LocalTextPreviewInfo = TextPreviewDescriptor;
 
 export function localTextPreviewInfo(path: string): LocalTextPreviewInfo | null {
@@ -53,7 +76,7 @@ export function isTextPreviewFilePath(path: string) {
 }
 
 export function localFilePathFromRelativeHref(href: string | undefined, basePath?: string) {
-  if (!href || !basePath || !/^(?:[A-Za-z]:[\\/]|\/[^/])/.test(basePath)) return null;
+  if (!href || !basePath || !/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(basePath)) return null;
   const value = href.trim();
   if (!value || value.startsWith('#') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) || value.startsWith('//')) {
     return null;

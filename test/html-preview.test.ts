@@ -25,6 +25,28 @@ test('HTML preview resolves only declared local links and raster images, keeping
   } finally { globalThis.DOMParser = original; }
 });
 
+test('HTML keeps page fragments separate and limits inline galleries to declared relative raster paths', () => {
+  const original = globalThis.DOMParser;
+  globalThis.DOMParser = DOMParser as unknown as typeof globalThis.DOMParser;
+  try {
+    const source = `<html><body><a href="next.html?lang=zh#slide2">article</a>
+      <img src="front.png"><script src="outside.js"></script>
+      <script>const images = ['img/侧面.png', 'a%20b.jpg', 'img/侧面.png', '/absolute.jpg', '../other.jpg',
+        'https://example.com/a.jpg', 'secret.js', '%2E%2e/a.png', 'C:/private.png', '//remote/a.png', 'a.svg'];</script>
+      </body></html>`;
+    const preview = prepareHtmlPreview(source, '/project/gallery.html');
+    assert.deepEqual(preview.links, ['/project/next.html']);
+    assert.deepEqual(preview.fragments, ['slide2']);
+    assert.deepEqual(preview.images, ['/project/front.png', '/project/img/侧面.png', '/project/a b.jpg']);
+    assert.deepEqual(preview.gallery, [['img/侧面.png', 1], ['a%20b.jpg', 2]]);
+    assert.equal(preview.hasExternalScripts, true);
+    const names = Array.from({ length: 150 }, (_, i) => `pic-${i}.webp`);
+    const limited = prepareHtmlPreview(`<html><img src="start.png"><script>${JSON.stringify(names)}</script></html>`, '/p/a.htm');
+    assert.equal(limited.images.length, 100);
+    assert.equal(limited.gallery.length, 99);
+  } finally { globalThis.DOMParser = original; }
+});
+
 test('the empty HTML renderer is sandboxed while the application keeps its strict CSP', async t => {
   const extensionOrigin = `chrome-extension://${'a'.repeat(32)}`;
   const server = createBridgeServer({ connectorToken: 'html-preview-test-token-at-least-32-characters', extensionOrigins: [extensionOrigin] });

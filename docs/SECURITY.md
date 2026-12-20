@@ -141,6 +141,9 @@ results through summary RPCs. A displayed reference never bypasses canonical-pat
   Up to 100 declared local raster images load near the viewport through the existing size/MIME checks,
   with three concurrent reads and a 32 MiB encoded-data budget. Up to 200 local links can be opened by
   a real user click, retaining source/download controls and up to 20 back-navigation entries.
+  The same 100-image limit includes relative raster paths written as string literals in inline gallery
+  scripts. The viewer requests images by preassigned index as they come into view. It cannot supply
+  new file paths. URL fragments stay in the browser.
 - Timeline diagnostics expose only aggregate tool counts, bounded public failure details, model settings,
   and context totals. Raw reasoning, tool arguments and output, encrypted compaction content, and rate-limit
   payloads are not rendered. Completed approval markers use a reduced action summary instead of replaying

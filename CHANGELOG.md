@@ -4,6 +4,7 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+- Tap local image and HTML links in progress updates and replies to preview them. Relative links use the session directory. HTML previews keep page fragments, and you can return from a linked image or page to the previous preview.
 - Keep earlier messages and progress available after a Desktop revert splits a chat across local history files. Stop at the saved cutoff.
 - Sync the Web model picker when Desktop changes a chat's model or reasoning effort. Check a saved Web selection again before sending so an old choice cannot silently override a detected change.
 - Load earlier conversation in larger batches when tool output or already visible messages fill a page. A failed follow-up read keeps the messages loaded so far and can be retried.

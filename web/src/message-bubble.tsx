@@ -28,6 +28,7 @@ import type { ContextCompaction } from '../../src/shared/context-compaction';
 type MessageCopyState = 'idle' | 'copied' | 'failed';
 
 export type MessageBubbleProps = {
+  sessionCwd?: string;
   onRetryImage?: () => void;
   onEditMessage?: (item: TimelineItem) => void;
   editDisabled?: boolean;
@@ -43,6 +44,7 @@ export type MessageBubbleProps = {
 
 type FilePreviewState = {
   path: string;
+  fragment?: string;
   name: string;
   content: string;
   kind: 'markdown' | 'code' | 'text' | 'image';
@@ -345,6 +347,7 @@ function TimelineNoticeMarker({ item }: { item: TimelineItem }) {
 
 function MessageBubbleComponent({
   item,
+  sessionCwd,
   active = false,
   imageSources,
   onDownloadFile,
@@ -465,7 +468,7 @@ function MessageBubbleComponent({
     }
   }
 
-  const openLocalFile = useCallback(async (path: string) => {
+  const openLocalFile = useCallback(async (path: string, fragment?: string) => {
     if (isRasterImageFilePath(path) && onReadPreviewImage) {
       const requestVersion = ++filePreviewRequestRef.current;
       const preview = { path, name: localFileName(path), content: '', kind: 'image' as const, language: '' };
@@ -487,13 +490,13 @@ function MessageBubbleComponent({
     }
     const requestVersion = ++filePreviewRequestRef.current;
     setFilePreview({
-      path, name: localFileName(path), content: '', status: 'loading', ...previewInfo,
+      path, fragment, name: localFileName(path), content: '', status: 'loading', ...previewInfo,
     });
     try {
       const document = await onReadTextFile(path);
       if (requestVersion !== filePreviewRequestRef.current) return;
       setFilePreview({
-        path,
+        path, fragment,
         name: document.name || localFileName(path),
         content: document.content,
         kind: document.kind,
@@ -503,10 +506,17 @@ function MessageBubbleComponent({
     } catch {
       if (requestVersion !== filePreviewRequestRef.current) return;
       setFilePreview({
-        path, name: localFileName(path), content: '', status: 'failed', ...previewInfo,
+        path, fragment, name: localFileName(path), content: '', status: 'failed', ...previewInfo,
       });
     }
   }, [onDownloadFile, onReadTextFile, onReadPreviewImage]);
+
+  function openPreviewLink(path: string, fragment?: string) {
+    if (filePreview && ((onReadTextFile && localTextPreviewInfo(path)) || (onReadPreviewImage && isRasterImageFilePath(path)))) {
+      setFilePreviewHistory(history => [...history.slice(-19), filePreview]);
+    }
+    void openLocalFile(path, fragment);
+  }
 
   function closeFilePreview() {
     filePreviewRequestRef.current += 1;
@@ -541,14 +551,85 @@ function MessageBubbleComponent({
 
   if (item.kind === 'system' && (item.compaction || item.compactionProgress)) return <ContextCompactionMarker item={item} />;
   if (item.kind === 'system' && item.notice) return <TimelineNoticeMarker item={item} />;
+  const filePreviewDialog = filePreview && createPortal(
+    <div
+      className="markdown-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('文件预览', 'File preview')}
+    >
+      <header>
+        <span title={filePreview.path}>{filePreview.name}</span>
+        <div className="markdown-lightbox-actions">
+          {filePreviewHistory.length > 0 && <button type="button" onClick={() => {
+            filePreviewRequestRef.current += 1;
+            setFilePreview(filePreviewHistory.at(-1)!);
+            setFilePreviewHistory(history => history.slice(0, -1));
+          }}>{t('返回', 'Back')}</button>}
+          <button type="button" onClick={() => onDownloadFile(filePreview.path)}>
+            {filePreview.kind === 'image' ? t('下载原图', 'Download original') : t('下载', 'Download')}
+          </button>
+          <button type="button" onClick={closeFilePreview} aria-label={t('关闭预览', 'Close preview')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+      </header>
+      <main className={isHtmlFilePath(filePreview.path) ? 'html-preview-container' : undefined} aria-busy={filePreview.status === 'loading'}>
+        {filePreview.status === 'loading' && (
+          <div className="markdown-preview-state">{t('正在读取文件…', 'Loading file…')}</div>
+        )}
+        {filePreview.status === 'failed' && (
+          <div className="markdown-preview-state failed">
+            <span>{filePreview.error || t('预览失败，仍可下载文件。', 'Preview failed; the file can still be downloaded.')}</span>
+            <button type="button" onClick={() => void openLocalFile(filePreview.path, filePreview.fragment)}>
+              {t('重试', 'Retry')}
+            </button>
+          </div>
+        )}
+        {filePreview.status === 'ready' && filePreview.kind === 'markdown' && (
+          <article className="message assistant markdown-preview-content">
+            <MessageMarkdown filePreview text={filePreview.content} basePath={filePreview.path} onReadTextFile={onReadTextFile}
+              onDownloadFile={openPreviewLink} onPreviewImage={onReadPreviewImage ? openPreviewLink : undefined} />
+          </article>
+        )}
+        {filePreview.status === 'ready' && filePreview.kind === 'image' && (
+          <div className="linked-image-preview">
+            <img src={filePreview.content} alt={filePreview.name} onError={() => {
+              setFilePreview(current => current === filePreview ? { ...current, content: '', status: 'failed' } : current);
+            }} />
+            <small>{t('此处为压缩预览，下载原图可查看完整画质。', 'This is a compressed preview. Download the original for full quality.')}</small>
+          </div>
+        )}
+        {filePreview.status === 'ready' && filePreview.kind !== 'markdown' && filePreview.kind !== 'image' && (
+          isHtmlFilePath(filePreview.path)
+            ? <HtmlPreview key={filePreview.path} source={filePreview.content} name={filePreview.name} path={filePreview.path}
+              fragment={filePreview.fragment} onReadImage={onReadPreviewImage} onOpen={openPreviewLink} />
+            : isSvgFilePath(filePreview.path)
+            ? <SvgPreview key={filePreview.path} source={filePreview.content} name={filePreview.name} />
+            : <CodePreview content={filePreview.content} language={filePreview.language} />
+        )}
+      </main>
+    </div>, document.body
+  );
+
+  const body = <MessageMarkdown
+    text={item.text}
+    sessionCwd={sessionCwd}
+    compactLinks={item.kind === 'progress'}
+    attachmentPath={item.attachment?.path}
+    onPreviewImage={onReadPreviewImage ? openLocalFile : undefined}
+    onReadTextFile={onReadTextFile}
+    onDownloadFile={openLocalFile}
+  />;
   if (item.kind === 'progress' && !item.attachment && !item.visualization) {
     return (
-      <details data-timeline-id={item.id} className={`progress-card${active ? ' live' : ''}`} open>
-        <summary>{t('处理过程', 'Process')}</summary>
-        <div className="progress-markdown">
-          <MessageMarkdown text={item.text} onReadTextFile={onReadTextFile} onDownloadFile={onDownloadFile} />
-        </div>
-      </details>
+      <>
+        <details data-timeline-id={item.id} className={`progress-card${active ? ' live' : ''}`} open>
+          <summary>{t('处理过程', 'Process')}</summary>
+          <div className="progress-markdown">{body}</div>
+        </details>
+        {filePreviewDialog}
+      </>
     );
   }
   return (
@@ -557,16 +638,11 @@ function MessageBubbleComponent({
         <MessageContexts item={item} />
         {item.kind === 'user' && item.questionReplies?.length ? <QuestionReplyContent
           replies={item.questionReplies}
+          sessionCwd={sessionCwd}
           onReadTextFile={onReadTextFile}
           onDownloadFile={openLocalFile}
-        /> : instructions ? <AgentInstructionsCard instructions={instructions}
-          onDownloadFile={openLocalFile} onReadTextFile={onReadTextFile} /> : <MessageMarkdown
-          text={item.text}
-          attachmentPath={item.attachment?.path}
-          onPreviewImage={onReadPreviewImage ? openLocalFile : undefined}
-          onReadTextFile={onReadTextFile}
-          onDownloadFile={openLocalFile}
-        />}
+        /> : instructions ? <AgentInstructionsCard instructions={instructions} sessionCwd={sessionCwd}
+          onDownloadFile={openLocalFile} onReadTextFile={onReadTextFile} /> : body}
         {attachments.length > 0 && <div className={attachments.length > 1 ? 'message-image-grid' : undefined}>
           {attachments.map((attachment, index) => {
             const imageSource = imageSources?.[index];
@@ -657,68 +733,7 @@ function MessageBubbleComponent({
             />
           </div>
         )}
-        {filePreview && createPortal(
-          <div
-            className="markdown-lightbox"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t('文件预览', 'File preview')}
-          >
-            <header>
-              <span title={filePreview.path}>{filePreview.name}</span>
-              <div className="markdown-lightbox-actions">
-                {filePreviewHistory.length > 0 && <button type="button" onClick={() => {
-                  filePreviewRequestRef.current += 1;
-                  setFilePreview(filePreviewHistory.at(-1)!);
-                  setFilePreviewHistory(history => history.slice(0, -1));
-                }}>{t('返回', 'Back')}</button>}
-                <button type="button" onClick={() => onDownloadFile(filePreview.path)}>
-                  {filePreview.kind === 'image' ? t('下载原图', 'Download original') : t('下载', 'Download')}
-                </button>
-                <button type="button" onClick={closeFilePreview} aria-label={t('关闭预览', 'Close preview')}>
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
-                </button>
-              </div>
-            </header>
-            <main className={isHtmlFilePath(filePreview.path) ? 'html-preview-container' : undefined} aria-busy={filePreview.status === 'loading'}>
-              {filePreview.status === 'loading' && (
-                <div className="markdown-preview-state">{t('正在读取文件…', 'Loading file…')}</div>
-              )}
-              {filePreview.status === 'failed' && (
-                <div className="markdown-preview-state failed">
-                  <span>{filePreview.error || t('预览失败，仍可下载文件。', 'Preview failed; the file can still be downloaded.')}</span>
-                  <button type="button" onClick={() => void openLocalFile(filePreview.path)}>
-                    {t('重试', 'Retry')}
-                  </button>
-                </div>
-              )}
-              {filePreview.status === 'ready' && filePreview.kind === 'markdown' && (
-                <article className="message assistant markdown-preview-content">
-                  <MessageMarkdown filePreview text={filePreview.content} basePath={filePreview.path} onReadTextFile={onReadTextFile} onDownloadFile={openLocalFile} onPreviewImage={onReadPreviewImage ? openLocalFile : undefined} />
-                </article>
-              )}
-              {filePreview.status === 'ready' && filePreview.kind === 'image' && (
-                <div className="linked-image-preview">
-                  <img src={filePreview.content} alt={filePreview.name} onError={() => {
-                    setFilePreview(current => current === filePreview ? { ...current, content: '', status: 'failed' } : current);
-                  }} />
-                  <small>{t('此处为压缩预览，下载原图可查看完整画质。', 'This is a compressed preview. Download the original for full quality.')}</small>
-                </div>
-              )}
-              {filePreview.status === 'ready' && filePreview.kind !== 'markdown' && filePreview.kind !== 'image' && (
-                isHtmlFilePath(filePreview.path)
-                  ? <HtmlPreview key={filePreview.path} source={filePreview.content} name={filePreview.name} path={filePreview.path}
-                    onReadImage={onReadPreviewImage} onOpen={(path) => {
-                      if (localTextPreviewInfo(path)) setFilePreviewHistory(history => [...history.slice(-19), filePreview]);
-                      void openLocalFile(path);
-                    }} />
-                  : isSvgFilePath(filePreview.path)
-                  ? <SvgPreview key={filePreview.path} source={filePreview.content} name={filePreview.name} />
-                  : <CodePreview content={filePreview.content} language={filePreview.language} />
-              )}
-            </main>
-          </div>, document.body
-        )}
+        {filePreviewDialog}
       </div>
       {copyable && (
         <MessageMetadata
@@ -812,7 +827,8 @@ export function messagePresentationEqual(left: TimelineItem, right: TimelineItem
 }
 
 function messageBubblePropsEqual(left: MessageBubbleProps, right: MessageBubbleProps) {
-  return left.onEditMessage === right.onEditMessage
+  return left.sessionCwd === right.sessionCwd
+    && left.onEditMessage === right.onEditMessage
     && left.editDisabled === right.editDisabled
     && left.active === right.active
     && (left.imageSources?.length || 0) === (right.imageSources?.length || 0)

@@ -869,6 +869,7 @@ input:not([type='range']):focus, textarea:focus { border-color: $focus !importan
   li + li { margin-top: .25em; }
   blockquote { margin: .7em 0; padding: .05em 0 .05em .9em; border-left: 3px solid #60718d; color: #aab6c8; }
   a { color: #8cb5ff; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
+  .file-link-icon { display: inline-block; width: 1em; height: 1em; margin-inline-end: .2em; vertical-align: -.13em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
   code { padding: .15em .36em; border: 1px solid rgba(121, 143, 177, .24); border-radius: 5px; background: rgba(4, 8, 15, .48); font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace; font-size: .9em; }
   pre {
     max-width: 100%; margin: .7em 0; padding: 12px; overflow-x: auto; border: 1px solid #2b3546; border-radius: 10px; background: #080c13; font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace; font-size: .86em; line-height: 1.55;
@@ -1015,6 +1016,7 @@ input:not([type='range']):focus, textarea:focus { border-color: $focus !importan
 .html-preview-toolbar { display: flex; flex: 0 0 auto; gap: 6px; padding: 8px 12px; border-bottom: 1px solid #273144; background: #101722; }
 .html-preview-toolbar button { padding: 5px 12px; border: 1px solid #334056; border-radius: 7px; color: #b9cdf0; background: transparent; cursor: pointer; }
 .html-preview-toolbar button[aria-pressed="true"] { color: #fff; background: #304b70; }
+.html-preview-notice { padding: 6px 12px; color: #bfcbdf; background: #17202e; font-size: 12px; }
 .html-preview > iframe { display: block; width: 100%; min-height: 0; flex: 1; border: 0; background: #fff; color-scheme: light; }
 .html-preview > .code-file-preview { flex: 1; overflow: auto; border: 0; border-radius: 0; }
 .markdown-preview-state { display: grid; min-height: 45dvh; place-items: center; align-content: center; gap: 12px; color: #8f9db1; font-size: 12px; text-align: center; }
