@@ -74,6 +74,7 @@ test('raster preview buttons handle ECS, Windows and relative Markdown links wit
 
 test('chat media links use the selected session directory and nested links use their own document', () => {
   assert.equal(messageFilePath('images/front%20view.png', undefined, 'D:\\art'), 'D:\\art\\images\\front view.png');
+  assert.equal(messageFilePath('images/left.jpg', undefined, 'C:/project/art/'), 'C:\\project\\art\\images\\left.jpg');
   assert.equal(messageFilePath('page.htm#one', undefined, '\\\\?\\C:\\project'), 'C:\\project\\page.htm');
   assert.equal(messageFilePath('photos/light%23blue.JPEG?x=1', undefined, '/srv/work/'), '/srv/work/photos/light#blue.JPEG');
   assert.equal(messageFilePath('slide.HTML', undefined, '/'), '/slide.HTML');

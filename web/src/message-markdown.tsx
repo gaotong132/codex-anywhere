@@ -62,20 +62,20 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     a: ({ node: _node, href, children, ...props }) => {
       const localPath = messageFilePath(href, basePath, sessionCwd);
       if (!localPath) return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
-      const image = isRasterImageFilePath(localPath) && onPreviewImage;
-      const page = isHtmlFilePath(localPath) && onReadTextFile;
-      const open = () => image ? image(localPath) : onOpenFile(localPath, page ? htmlFragment(href) : undefined);
+      const previewImage = isRasterImageFilePath(localPath) ? onPreviewImage : undefined;
+      const page = isHtmlFilePath(localPath) && Boolean(onReadTextFile);
+      const open = () => previewImage ? previewImage(localPath) : onOpenFile(localPath, page ? htmlFragment(href) : undefined);
       const link = <a {...props} href={href} onClick={(event) => {
         event.preventDefault();
         open();
       }}>
-        {(page || (image && compactLinks)) && <svg className="file-link-icon" aria-hidden="true" viewBox="0 0 16 16">
+        {(page || (previewImage && compactLinks)) && <svg className="file-link-icon" aria-hidden="true" viewBox="0 0 16 16">
           <rect x="1.5" y="2" width="13" height="12" rx="2.5" />
           {page ? <path d="M2 6h12M4 4h.5M6.5 4H7" /> : <><circle cx="10.5" cy="6" r="1.4" /><path d="m2 11 3.5-3 6 6" /></>}
         </svg>}
         {children}
       </a>;
-      if (image && !compactLinks) {
+      if (previewImage && !compactLinks) {
         return <span className="local-image-link">
           {link}
           <button type="button" className="local-image-preview-button" onClick={open}

@@ -59,7 +59,7 @@ export function messageFilePath(href?: string, basePath?: string, sessionCwd?: s
   if (path || !sessionCwd || basePath) return path;
   // Only treat relative media/page links in chat as files on the selected machine.
   const cwd = sessionCwd.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, '');
-  const directory = /[\\/]$/.test(cwd) ? cwd : cwd + (cwd.startsWith('/') ? '/' : '\\');
+  const directory = cwd.startsWith('/') ? cwd.replace(/\/?$/, '/') : cwd.replace(/\//g, '\\').replace(/\\?$/, '\\');
   const relative = localFilePathFromRelativeHref(href, directory);
   return relative && (isRasterImageFilePath(relative) || isHtmlFilePath(relative) || /\.svg$/i.test(relative))
     ? relative : null;
