@@ -4,8 +4,9 @@ import type { TextPreviewDocument } from './app-types';
 import { MessageMarkdown } from './message-markdown';
 import { t } from './i18n';
 
-export function AgentInstructionsCard({ instructions, onDownloadFile, onReadTextFile }: {
+export function AgentInstructionsCard({ instructions, sessionCwd, onDownloadFile, onReadTextFile }: {
   instructions: AgentInstructions;
+  sessionCwd?: string;
   onDownloadFile: (path: string) => void;
   onReadTextFile?: (path: string) => Promise<TextPreviewDocument>;
 }) {
@@ -28,7 +29,7 @@ export function AgentInstructionsCard({ instructions, onDownloadFile, onReadText
     </button>
     {expanded && <div className="agent-instructions-body" id={contentId} tabIndex={0} role="region" aria-label={t('指令内容', 'Instruction contents')}>
       {instructions.scope && <p className="agent-instructions-scope">{instructions.scope}</p>}
-      <MessageMarkdown text={instructions.body} onDownloadFile={onDownloadFile} onReadTextFile={onReadTextFile} />
+      <MessageMarkdown text={instructions.body} sessionCwd={sessionCwd} onDownloadFile={onDownloadFile} onReadTextFile={onReadTextFile} />
     </div>}
   </section>;
 }

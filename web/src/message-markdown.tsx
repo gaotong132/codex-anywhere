@@ -5,7 +5,10 @@ import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import { remarkLineBreaks } from './markdown-line-breaks';
 import { remarkMarkdownFile } from './markdown-file';
 import { t } from './i18n';
-import { isRasterImageFilePath, localFileName, localFilePathFromHref, localFilePathFromRelativeHref } from './file-utils';
+import {
+  htmlFragment, isHtmlFilePath, isRasterImageFilePath, localFileName, localFilePathFromHref,
+  messageFilePath, type OpenLocalFile,
+} from './file-utils';
 import { isSvgCodeClass, isSvgFilePath, LocalSvgImage, SvgPreview } from './svg-preview';
 import { isMermaidCodeClass, MermaidDiagram } from './mermaid-diagram';
 import type { TextPreviewDocument } from './app-types';
@@ -21,16 +24,20 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   text,
   attachmentPath,
   basePath,
+  sessionCwd,
+  compactLinks = false,
   filePreview = false,
-  onDownloadFile,
+  onDownloadFile: onOpenFile,
   onReadTextFile,
   onPreviewImage,
 }: {
   text: string;
   attachmentPath?: string;
   basePath?: string;
+  sessionCwd?: string;
+  compactLinks?: boolean;
   filePreview?: boolean;
-  onDownloadFile: (path: string) => void;
+  onDownloadFile: OpenLocalFile;
   onReadTextFile?: (path: string) => Promise<TextPreviewDocument>;
   onPreviewImage?: (path: string) => void;
 }) {
@@ -53,26 +60,33 @@ export const MessageMarkdown = memo(function MessageMarkdown({
       return <pre {...props}>{children}</pre>;
     },
     a: ({ node: _node, href, children, ...props }) => {
-      const localPath = localFilePathFromHref(href) || localFilePathFromRelativeHref(href, basePath);
-      if (localPath && isRasterImageFilePath(localPath) && onPreviewImage) {
+      const localPath = messageFilePath(href, basePath, sessionCwd);
+      if (!localPath) return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+      const previewImage = isRasterImageFilePath(localPath) ? onPreviewImage : undefined;
+      const page = isHtmlFilePath(localPath) && Boolean(onReadTextFile);
+      const open = () => previewImage ? previewImage(localPath) : onOpenFile(localPath, page ? htmlFragment(href) : undefined);
+      const link = <a {...props} href={href} onClick={(event) => {
+        event.preventDefault();
+        open();
+      }}>
+        {(page || (previewImage && compactLinks)) && <svg className="file-link-icon" aria-hidden="true" viewBox="0 0 16 16">
+          <rect x="1.5" y="2" width="13" height="12" rx="2.5" />
+          {page ? <path d="M2 6h12M4 4h.5M6.5 4H7" /> : <><circle cx="10.5" cy="6" r="1.4" /><path d="m2 11 3.5-3 6 6" /></>}
+        </svg>}
+        {children}
+      </a>;
+      if (previewImage && !compactLinks) {
         return <span className="local-image-link">
-          <a {...props} href={href} onClick={(event) => {
-            event.preventDefault(); onPreviewImage(localPath);
-          }}>{children}</a>
-          <button type="button" className="local-image-preview-button" onClick={() => onPreviewImage(localPath)}
+          {link}
+          <button type="button" className="local-image-preview-button" onClick={open}
             aria-label={t(`预览图片：${localFileName(localPath)}`, `Preview image: ${localFileName(localPath)}`)}>{t('预览', 'Preview')}</button>
         </span>;
       }
-      return localPath
-        ? <a {...props} href={href} onClick={(event) => {
-            event.preventDefault();
-            onDownloadFile(localPath);
-          }}>{children}</a>
-        : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>;
+      return link;
     },
     img: ({ node: _node, src, alt, ...props }) => {
       if (!src) return null;
-      const localPath = localFilePathFromHref(src) || localFilePathFromRelativeHref(src, basePath);
+      const localPath = messageFilePath(src, basePath, sessionCwd);
       if (!localPath) return <img {...props} src={src} alt={alt || ''} loading="lazy" />;
       if (attachmentPath === localPath) return null;
       if (isRasterImageFilePath(localPath) && onPreviewImage) {
@@ -82,16 +96,16 @@ export const MessageMarkdown = memo(function MessageMarkdown({
       }
       if (isSvgFilePath(localPath) && onReadTextFile) {
         return <LocalSvgImage path={localPath} name={alt || localFileName(localPath)}
-          onRead={onReadTextFile} onOpen={onDownloadFile} />;
+          onRead={onReadTextFile} onOpen={onOpenFile} />;
       }
       return (
         <a href={src} onClick={(event) => {
           event.preventDefault();
-          onDownloadFile(localPath);
+          onOpenFile(localPath, isHtmlFilePath(localPath) ? htmlFragment(src) : undefined);
         }}>{alt || localFileName(localPath)}</a>
       );
     },
-  }), [attachmentPath, basePath, onDownloadFile, onReadTextFile, onPreviewImage]);
+  }), [attachmentPath, basePath, sessionCwd, compactLinks, onOpenFile, onReadTextFile, onPreviewImage]);
   return (
     <ReactMarkdown
       remarkPlugins={filePreview ? markdownFilePlugins : markdownPlugins}

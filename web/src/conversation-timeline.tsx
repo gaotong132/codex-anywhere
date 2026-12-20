@@ -29,6 +29,7 @@ type ConversationTimelineProps = {
   messageListRef: RefObject<HTMLDivElement | null>;
   messageContentRef: RefObject<HTMLDivElement | null>;
   threadId: string | null;
+  sessionCwd?: string;
   environmentId: string;
   creatingNewSession: boolean;
   initialHistoryLoaded: boolean;
@@ -60,6 +61,7 @@ export const ConversationTimeline = memo(function ConversationTimeline({
   messageListRef,
   messageContentRef,
   threadId,
+  sessionCwd,
   environmentId,
   creatingNewSession,
   initialHistoryLoaded,
@@ -166,8 +168,9 @@ export const ConversationTimeline = memo(function ConversationTimeline({
             />
           ) : (
             <MessageBubble
-              key={item.id}
+              key={`${environmentId}:${threadId}:${item.id}`}
               item={item}
+              sessionCwd={sessionCwd}
               onEditMessage={onEditMessage} editDisabled={editDisabled}
               active={executionActive && (item.kind === 'progress'
                 ? progressAnimationReady && item.id === liveProgressItemId

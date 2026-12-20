@@ -6,7 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
 import { MessageBubble } from '../web/src/message-bubble.js';
 import { MessageMarkdown } from '../web/src/message-markdown.js';
-import { isRasterImageFilePath } from '../web/src/file-utils.js';
+import { isRasterImageFilePath, messageFilePath } from '../web/src/file-utils.js';
+import { historyItems } from '../web/src/history-utils.js';
 import { readLinkedImagePreview } from '../web/src/file-preview-client.js';
 import type { BridgeRequest } from '../web/src/bridge-request-manager.js';
 import { readImageAttachment } from '../src/connector/attachments.js';
@@ -69,6 +70,91 @@ test('raster preview buttons handle ECS, Windows and relative Markdown links wit
     text: '[image](/root/a.png)', onDownloadFile() {},
   }));
   assert.doesNotMatch(fallback, /local-image-preview-button/);
+});
+
+test('chat media links use the selected session directory and nested links use their own document', () => {
+  assert.equal(messageFilePath('images/front%20view.png', undefined, 'D:\\art'), 'D:\\art\\images\\front view.png');
+  assert.equal(messageFilePath('images/left.jpg', undefined, 'C:/project/art/'), 'C:\\project\\art\\images\\left.jpg');
+  assert.equal(messageFilePath('page.htm#one', undefined, '\\\\?\\C:\\project'), 'C:\\project\\page.htm');
+  assert.equal(messageFilePath('photos/light%23blue.JPEG?x=1', undefined, '/srv/work/'), '/srv/work/photos/light#blue.JPEG');
+  assert.equal(messageFilePath('slide.HTML', undefined, '/'), '/slide.HTML');
+  assert.equal(messageFilePath('file:///C:/assets/photo.webp', undefined, 'C:\\project'), 'C:\\assets\\photo.webp');
+  assert.equal(messageFilePath('page.htm', '/docs/index.md', '/srv/work'), '/docs/page.htm');
+  assert.equal(messageFilePath('page.html'), null);
+  for (const url of ['#top', 'other.zip', 'data:text/html,hello', 'https://example.org/p.png', '//example.org/p.html', 'file://remote/f.jpg']) {
+    assert.equal(messageFilePath(url, undefined, '/srv/work'), null, url);
+  }
+});
+
+test('coalesced progress links preview images and HTML on click and keep original downloads separate', async () => {
+  const keys = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+  const saved = keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  for (const [key, value] of [['window', window], ['document', document], ['IS_REACT_ACT_ENVIRONMENT', true]] as const) {
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  const root = createRoot(document.getElementById('root')!);
+  const click = async (selector: string) => act(async () => {
+    const element = document.querySelector(selector);
+    assert.ok(element, selector);
+    const event = new window.Event('click', { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    if (element.localName === 'a') assert.equal(event.defaultPrevented, true);
+  });
+  const items = historyItems([{ id: 'turn', items: [
+    { type: 'agentMessage', phase: 'commentary', text: '先看[正面](C:/art/front.png)和[原画角度](images/side.png)。' },
+    { type: 'agentMessage', phase: 'commentary', text: '[网页](out/gallery.HTM?view=1#side) [下载](/out/archive.zip)' },
+  ] }], 'rolloutPage');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].kind, 'progress');
+  const images: string[] = [], pages: string[] = [], downloads: string[] = [];
+  const props = {
+    item: items[0], active: true, sessionCwd: 'C:\\art',
+    onReadVisualization: async () => '',
+    onReadPreviewImage: async (path: string) => { images.push(path); return 'data:image/webp;base64,YQ=='; },
+    onDownloadFile: (path: string) => { downloads.push(path); },
+    onReadTextFile: async (path: string) => {
+      pages.push(path);
+      if (pages.length === 1) throw new Error('request_timeout');
+      return { name: 'gallery.HTM', content: '<p>x</p>', size: 8, kind: 'code' as const, language: 'xml' };
+    },
+  };
+  try {
+    await act(async () => root.render(createElement(MessageBubble, props)));
+    assert.equal(document.querySelectorAll('.progress-markdown a .file-link-icon').length, 3);
+    assert.deepEqual([images, pages, downloads], [[], [], []]);
+    await click('a[href="C:/art/front.png"]');
+    assert.deepEqual(images, ['C:\\art\\front.png']);
+    assert.ok(document.querySelector('.linked-image-preview img'));
+    assert.equal(document.querySelector('.markdown-lightbox')?.parentElement, document.body);
+    await act(async () => root.render(createElement(MessageBubble, { ...props,
+      item: { ...props.item, text: props.item.text + '\n\nStill working…' },
+    })));
+    assert.ok(document.querySelector('.linked-image-preview img'));
+    await click('[aria-label="关闭预览"]');
+    await click('a[href="images/side.png"]');
+    assert.equal(images.at(-1), 'C:\\art\\images\\side.png');
+    await click('[aria-label="关闭预览"]');
+    await click('a[href*="gallery.HTM"]');
+    await click('.markdown-preview-state.failed button');
+    assert.deepEqual(pages, ['C:\\art\\out\\gallery.HTM', 'C:\\art\\out\\gallery.HTM']);
+    const frame = document.querySelector('.html-preview iframe');
+    assert.equal(frame?.getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(frame?.getAttribute('src'), '/html-preview#side');
+    assert.deepEqual(downloads, []);
+    await click('.markdown-lightbox-actions button');
+    assert.deepEqual(downloads, ['C:\\art\\out\\gallery.HTM']);
+    await click('[aria-label="关闭预览"]');
+    await click('a[href="/out/archive.zip"]');
+    assert.equal(downloads.at(-1), '/out/archive.zip');
+    assert.equal(document.querySelector('.markdown-lightbox'), null);
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test('image links preview on demand, preserve original downloads, retry failures, and ignore closed/stale reads', async () => {
