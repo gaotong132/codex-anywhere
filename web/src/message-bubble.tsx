@@ -620,6 +620,7 @@ function MessageBubbleComponent({
     onPreviewImage={onReadPreviewImage ? openLocalFile : undefined}
     onReadTextFile={onReadTextFile}
     onDownloadFile={openLocalFile}
+    onDownloadOriginal={item.kind === 'assistant' || item.kind === 'progress' ? onDownloadFile : undefined}
   />;
   if (item.kind === 'progress' && !item.attachment && !item.visualization) {
     return (

@@ -4,16 +4,18 @@ import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import { remarkLineBreaks } from './markdown-line-breaks';
 import { remarkMarkdownFile } from './markdown-file';
+import { citationPrefix, parseFileCitation, remarkFileCitations } from './file-citation';
 import { t } from './i18n';
 import {
   htmlFragment, isHtmlFilePath, isRasterImageFilePath, localFileName, localFilePathFromHref,
-  messageFilePath, type OpenLocalFile,
+  localTextPreviewInfo, messageFilePath, type OpenLocalFile,
 } from './file-utils';
 import { isSvgCodeClass, isSvgFilePath, LocalSvgImage, SvgPreview } from './svg-preview';
 import { isMermaidCodeClass, MermaidDiagram } from './mermaid-diagram';
 import type { TextPreviewDocument } from './app-types';
 
 const markdownPlugins = [remarkGfm, remarkCjkFriendly, remarkLineBreaks];
+const citationPlugins = [...markdownPlugins, remarkFileCitations];
 const markdownFilePlugins = [...markdownPlugins, remarkMarkdownFile];
 
 function messageUrlTransform(url: string) {
@@ -28,6 +30,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   compactLinks = false,
   filePreview = false,
   onDownloadFile: onOpenFile,
+  onDownloadOriginal,
   onReadTextFile,
   onPreviewImage,
 }: {
@@ -38,10 +41,36 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   compactLinks?: boolean;
   filePreview?: boolean;
   onDownloadFile: OpenLocalFile;
+  onDownloadOriginal?: (path: string) => void;
   onReadTextFile?: (path: string) => Promise<TextPreviewDocument>;
   onPreviewImage?: (path: string) => void;
 }) {
   const components = useMemo<Components>(() => ({
+    span: ({ node: _node, children, ...props }) => {
+      if (!onDownloadOriginal || props.className !== 'codex-file-citation' || typeof children !== 'string') {
+        return <span {...props}>{children}</span>;
+      }
+      const citation = parseFileCitation(children, sessionCwd);
+      if (!citation) return <>{children}</>;
+      const { path, source, location } = citation;
+      const name = localFileName(path);
+      const extension = name.match(/\.([a-z0-9]{1,6})$/i)?.[1].toUpperCase() || 'FILE';
+      const preview = isRasterImageFilePath(path) ? onPreviewImage : onReadTextFile && localTextPreviewInfo(path) ? onOpenFile : undefined;
+      return <span className="file-citation" role="group" aria-label={name}>
+        <span className="file-citation-type" data-type={extension} aria-hidden="true">{extension}</span>
+        <span className="file-citation-info">
+          {preview ? <button type="button" className="file-citation-preview" onClick={() => preview(path)}>
+            <span>{name}</span><span>{t('预览', 'Preview')}</span>
+          </button> : <span>{name}</span>}
+          {source && <small>{[t('来源', 'Source'), location].filter(Boolean).join(' · ')}</small>}
+        </span>
+        <button type="button" className="file-citation-download" onClick={() => onDownloadOriginal(path)}
+          aria-label={t(`下载：${name}`, `Download: ${name}`)}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m-4-4 4 4 4-4M5 19h14" /></svg>
+          {t('下载', 'Download')}
+        </button>
+      </span>;
+    },
     table: ({ node: _node, children, ...props }) => (
       <div className="markdown-table-scroll" tabIndex={0} role="region" aria-label={t('表格', 'Table')}>
         <table {...props}>{children}</table>
@@ -105,10 +134,11 @@ export const MessageMarkdown = memo(function MessageMarkdown({
         }}>{alt || localFileName(localPath)}</a>
       );
     },
-  }), [attachmentPath, basePath, sessionCwd, compactLinks, onOpenFile, onReadTextFile, onPreviewImage]);
+  }), [attachmentPath, basePath, sessionCwd, compactLinks, onOpenFile, onDownloadOriginal, onReadTextFile, onPreviewImage]);
+  const plugins = onDownloadOriginal && text.includes(citationPrefix) ? citationPlugins : markdownPlugins;
   return (
     <ReactMarkdown
-      remarkPlugins={filePreview ? markdownFilePlugins : markdownPlugins}
+      remarkPlugins={filePreview ? markdownFilePlugins : plugins}
       components={components}
       urlTransform={messageUrlTransform}
     >
