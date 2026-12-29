@@ -24,7 +24,7 @@ You decide which devices can connect and can revoke access at any time.
 - **Continue a conversation** with live progress, tool summaries and context usage. Long chats open at the latest messages. Scroll up for earlier history.
 - **Send up to 8 screenshots** in one message or upload a separate file, such as a PDF or ZIP, up to 100 MiB.
 - **Review changes** by tapping the file count to inspect the diff for a turn. Preview source code, Markdown, Mermaid diagrams, HTML and images.
-- **Download results** and resume an interrupted transfer in the same browser.
+- **Download results** by tapping Download on a file card and confirming. Resume interrupted transfers in the same browser.
 - **Switch machines** from the sidebar. With two machines online, tap either name to switch.
 
 
